@@ -90,7 +90,7 @@ bash build_linux.sh
 ```bash
 # In Ubuntu (WSL) — clone into Linux home dir, not /mnt/c
 cd ~
-git clone https://github.com/techsoiology/barboard.git && cd barboard
+git clone https://github.com/techsociology/barboard.git && cd barboard
 bash build_linux.sh
 cp -r dist/BarBoard /mnt/c/Users/YourName/Desktop/
 ```
