@@ -1,0 +1,2180 @@
+"""
+database.py — DB init, schema, and all query functions for BarBoard
+SQLite, accessed via sqlite3 standard library.
+"""
+
+import sqlite3
+import os
+import sys
+import hashlib
+import hmac
+import secrets
+from collections import defaultdict
+from datetime import datetime, date, timedelta
+import calendar
+import json
+
+#
+# //Connection helper//
+#
+
+def _get_db_path() -> str:
+    # //Explicit DB path override//
+    env_db = os.environ.get("BARBOARD_DB", "").strip()
+    if env_db:
+        return env_db
+    # //Use data dir override if set (matches app.py _data_dir logic)//
+    data_dir = os.environ.get("BARBOARD_DATA", "").strip()
+    if data_dir:
+        os.makedirs(data_dir, exist_ok=True)
+        return os.path.join(data_dir, "barboard.db")
+    # //Frozen exe — store next to exe, not in temp extraction dir//
+    if getattr(sys, "frozen", False):
+        return os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "barboard.db")
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "barboard.db")
+
+DB_PATH = _get_db_path()
+
+
+def get_conn():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+#
+# //Password helpers//
+#
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 260_000)
+    return f"{salt}:{dk.hex()}"
+
+
+def check_password(password: str, stored: str) -> bool:
+    try:
+        salt, dk_hex = stored.split(":", 1)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 260_000)
+        return hmac.compare_digest(dk.hex(), dk_hex)
+    except Exception:
+        return False
+
+
+#
+# //Schema creation//
+#
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    username     TEXT NOT NULL UNIQUE,
+    password     TEXT NOT NULL,
+    full_name    TEXT NOT NULL,
+    role         TEXT NOT NULL DEFAULT 'staff',   -- admin | manager | staff
+    email        TEXT,
+    phone        TEXT,
+    pin          TEXT,                             -- optional 4-digit clock-in PIN
+    hourly_rate  REAL NOT NULL DEFAULT 0,          -- optional, used in payroll CSV
+    active       INTEGER NOT NULL DEFAULT 1,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS certifications (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    cert    TEXT NOT NULL   -- e.g. Bartender, Barback, MOD, Server, Security
+);
+
+CREATE TABLE IF NOT EXISTS availability (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day_of_week     INTEGER NOT NULL,  -- 0=Mon … 6=Sun
+    available       INTEGER NOT NULL DEFAULT 1,  -- 1=available, 0=unavailable
+    preferred_start TEXT,
+    preferred_end   TEXT,
+    note            TEXT,
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS shifts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    week_start  TEXT NOT NULL,   -- ISO date of Monday for that week
+    day_date    TEXT NOT NULL,   -- ISO date of the actual shift day
+    start_time  TEXT NOT NULL,   -- HH:MM
+    end_time    TEXT NOT NULL,   -- HH:MM
+    role_label  TEXT,            -- e.g. Bartender, Barback, MOD
+    notes       TEXT,
+    created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS templates (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,
+    description TEXT,
+    created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS template_slots (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_id     INTEGER NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+    day_of_week     INTEGER NOT NULL,  -- 0=Mon … 6=Sun
+    start_time      TEXT NOT NULL,
+    end_time        TEXT NOT NULL,
+    role_label      TEXT,              -- e.g. Bartender, Barback, MOD
+    user_id         INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS time_records (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    clock_in    TEXT NOT NULL,
+    clock_out   TEXT,
+    break_mins  INTEGER NOT NULL DEFAULT 0,
+    notes       TEXT,
+    edited_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    edited_at   TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS swap_requests (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    requester_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    shift_id        INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+    target_shift_id INTEGER REFERENCES shifts(id) ON DELETE SET NULL,
+    status          TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
+    reason          TEXT,
+    reviewed_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at     TEXT,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS tip_records (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tip_date    TEXT NOT NULL,
+    total_tips  REAL NOT NULL,
+    created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS tip_distributions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tip_id      INTEGER NOT NULL REFERENCES tip_records(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    hours       REAL NOT NULL,
+    share       REAL NOT NULL,
+    role_snapshot TEXT             -- role of the employee at time of distribution
+);
+
+CREATE TABLE IF NOT EXISTS tip_audit_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tip_id      INTEGER NOT NULL,  -- kept even after tip_record is deleted
+    action      TEXT NOT NULL,     -- 'created' | 'edited' | 'deleted'
+    actor_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    actor_name  TEXT,              -- denormalised so it survives user deletion
+    note        TEXT,              -- optional manager note attached to the action
+    snapshot    TEXT,              -- JSON of the tip_record + distributions at that moment
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS shift_fair_tracking (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    shift_id    INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+    is_friday_night  INTEGER NOT NULL DEFAULT 0,
+    is_closing       INTEGER NOT NULL DEFAULT 0,
+    is_weekend       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message     TEXT NOT NULL,
+    link        TEXT,
+    read        INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS writeup_settings (
+    id                    INTEGER PRIMARY KEY DEFAULT 1,
+    suspension_threshold  INTEGER NOT NULL DEFAULT 3,   -- writeups before auto-suspend
+    suspension_enabled    INTEGER NOT NULL DEFAULT 1,
+    noshow_buffer_minutes INTEGER NOT NULL DEFAULT 10,  -- minutes after shift START before auto no-show writeup
+    lateness_minutes      INTEGER NOT NULL DEFAULT 15,  -- auto-writeup threshold for late clock-ins (0 = disabled)
+    trusted_device_token  TEXT                          -- cookie token for device-restricted clock-in (NULL = no restriction)
+);
+
+CREATE TABLE IF NOT EXISTS writeups (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    issued_by   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    notes       TEXT,
+    -- lateness context (populated for auto-issued late/no-show writeups)
+    late_minutes  INTEGER,
+    shift_date    TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS trusted_devices (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    label        TEXT    NOT NULL,
+    token_hash   TEXT    NOT NULL UNIQUE,
+    created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+    last_used_at TEXT,
+    created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS leave_requests (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_type TEXT    NOT NULL,
+    date_from    TEXT    NOT NULL,
+    date_to      TEXT    NOT NULL,
+    reason       TEXT,
+    status       TEXT    NOT NULL DEFAULT 'pending',
+    reviewed_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at  TEXT,
+    admin_notes  TEXT,
+    created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+"""
+
+
+def init_db():
+    with get_conn() as conn:
+        conn.executescript(SCHEMA)
+        # //Seed default admin if not present//
+        row = conn.execute("SELECT id FROM users WHERE username='admin'").fetchone()
+        if not row:
+            conn.execute(
+                "INSERT INTO users (username, password, full_name, role) VALUES (?,?,?,?)",
+                ("admin", hash_password("admin123"), "Administrator", "admin"),
+            )
+        # //Seed writeup settings row if missing//
+        conn.execute(
+            "INSERT OR IGNORE INTO writeup_settings (id, suspension_threshold, suspension_enabled, noshow_buffer_minutes, lateness_minutes) VALUES (1, 3, 1, 10, 15)"
+        )
+        # //Live migrations for columns added after initial release//
+        _user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "hourly_rate" not in _user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN hourly_rate REAL NOT NULL DEFAULT 0")
+        _ws_cols = {r["name"] for r in conn.execute("PRAGMA table_info(writeup_settings)").fetchall()}
+        if "noshow_buffer_minutes" not in _ws_cols:
+            # //migrate old column name if present//
+            if "grace_minutes" in _ws_cols:
+                conn.execute("ALTER TABLE writeup_settings RENAME COLUMN grace_minutes TO noshow_buffer_minutes")
+            else:
+                conn.execute("ALTER TABLE writeup_settings ADD COLUMN noshow_buffer_minutes INTEGER NOT NULL DEFAULT 10")
+        if "lateness_minutes" not in _ws_cols:
+            conn.execute("ALTER TABLE writeup_settings ADD COLUMN lateness_minutes INTEGER NOT NULL DEFAULT 15")
+        if "trusted_device_token" not in _ws_cols:
+            conn.execute("ALTER TABLE writeup_settings ADD COLUMN trusted_device_token TEXT")
+        # //Drop dead rule_id column from writeups (SQLite >= 3.35)//
+        _wu_cols = {r["name"] for r in conn.execute("PRAGMA table_info(writeups)").fetchall()}
+        if "rule_id" in _wu_cols:
+            try:
+                conn.execute("ALTER TABLE writeups DROP COLUMN rule_id")
+            except Exception:
+                pass  # SQLite < 3.35 — column stays but is never written/read
+        # //Drop dead columns from template_slots (SQLite >= 3.35)//
+        _ts_cols = {r["name"] for r in conn.execute("PRAGMA table_info(template_slots)").fetchall()}
+        for _dead_col in ("required_cert",):
+            if _dead_col in _ts_cols:
+                try:
+                    conn.execute(f"ALTER TABLE template_slots DROP COLUMN {_dead_col}")
+                except Exception:
+                    pass  # SQLite < 3.35 — column stays but is never written/read
+        # //Restore role_label if it was previously dropped//
+        if "role_label" not in _ts_cols:
+            conn.execute("ALTER TABLE template_slots ADD COLUMN role_label TEXT")
+        # //Add two-stage swap approval column//
+        _sr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(swap_requests)").fetchall()}
+        if "target_status" not in _sr_cols:
+            conn.execute("ALTER TABLE swap_requests ADD COLUMN target_status TEXT")
+        # //Add login-lockout columns to users//
+        _u_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "failed_attempts" not in _u_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN failed_attempts INTEGER DEFAULT 0")
+        if "locked_until" not in _u_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN locked_until TEXT")
+        # //Add shift_id to time_records for precise clock-in matching//
+        _tr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(time_records)").fetchall()}
+        if "shift_id" not in _tr_cols:
+            conn.execute("ALTER TABLE time_records ADD COLUMN shift_id INTEGER REFERENCES shifts(id) ON DELETE SET NULL")
+        # //Add role_snapshot to tip_distributions (audit trail)//
+        _td_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tip_distributions)").fetchall()}
+        if "role_snapshot" not in _td_cols:
+            conn.execute("ALTER TABLE tip_distributions ADD COLUMN role_snapshot TEXT")
+        # //Add note field to tip_records//
+        _tip_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tip_records)").fetchall()}
+        if "note" not in _tip_cols:
+            conn.execute("ALTER TABLE tip_records ADD COLUMN note TEXT")
+        conn.commit()
+
+
+#
+# //User queries//
+#
+
+def get_user_by_username(username: str):
+    with get_conn() as conn:
+        return conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+
+
+def get_user_by_id(user_id: int):
+    with get_conn() as conn:
+        return conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+
+
+def get_all_users(active_only=True):
+    with get_conn() as conn:
+        if active_only:
+            return conn.execute(
+                "SELECT * FROM users WHERE active=1 ORDER BY full_name"
+            ).fetchall()
+        return conn.execute("SELECT * FROM users ORDER BY full_name").fetchall()
+
+
+def count_admins():
+    """Return the number of active admin accounts."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE role='admin' AND active=1"
+        ).fetchone()
+        return row[0] if row else 0
+
+
+def create_user(username, password, full_name, role, email="", phone="", pin="", hourly_rate=0.0):
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO users (username,password,full_name,role,email,phone,pin,hourly_rate) VALUES (?,?,?,?,?,?,?,?)",
+            (username, hash_password(password), full_name, role, email, phone, pin, hourly_rate or 0.0),
+        )
+        conn.commit()
+
+
+def update_user(user_id, full_name, role, email, phone, pin, active, hourly_rate=0.0):
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET full_name=?,role=?,email=?,phone=?,pin=?,active=?,hourly_rate=? WHERE id=?",
+            (full_name, role, email, phone, pin, active, hourly_rate or 0.0, user_id),
+        )
+        conn.commit()
+
+
+def update_user_password(user_id, new_password):
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET password=? WHERE id=?",
+            (hash_password(new_password), user_id),
+        )
+        conn.commit()
+
+
+def deactivate_user(user_id):
+    """Soft-delete: sets active=0. Preserves all history (shifts, writeups, etc.)."""
+    with get_conn() as conn:
+        conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
+        conn.commit()
+
+
+def delete_user(user_id):
+    """Hard-delete. Use only when a permanent purge is explicitly needed."""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+        conn.commit()
+
+
+#
+# //Certifications//
+#
+
+def get_user_certs(user_id):
+    with get_conn() as conn:
+        return [
+            r["cert"]
+            for r in conn.execute(
+                "SELECT cert FROM certifications WHERE user_id=?", (user_id,)
+            ).fetchall()
+        ]
+
+
+def set_user_certs(user_id, certs: list):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM certifications WHERE user_id=?", (user_id,))
+        for cert in certs:
+            if cert.strip():
+                conn.execute(
+                    "INSERT INTO certifications (user_id, cert) VALUES (?,?)",
+                    (user_id, cert.strip()),
+                )
+        conn.commit()
+
+
+def get_all_certs_map():
+    """Returns {user_id: [cert, ...]}"""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT user_id, cert FROM certifications").fetchall()
+    result = {}
+    for r in rows:
+        result.setdefault(r["user_id"], []).append(r["cert"])
+    return result
+
+
+#
+# //Availability//
+#
+
+def get_user_availability(user_id):
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM availability WHERE user_id=? ORDER BY day_of_week",
+            (user_id,),
+        ).fetchall()
+
+
+def upsert_availability(user_id, day_of_week, available, preferred_start, preferred_end, note):
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM availability WHERE user_id=? AND day_of_week=?",
+            (user_id, day_of_week),
+        ).fetchone()
+        now = datetime.utcnow().isoformat()
+        if existing:
+            conn.execute(
+                "UPDATE availability SET available=?,preferred_start=?,preferred_end=?,note=?,updated_at=? WHERE id=?",
+                (available, preferred_start, preferred_end, note, now, existing["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO availability (user_id,day_of_week,available,preferred_start,preferred_end,note,updated_at) VALUES (?,?,?,?,?,?,?)",
+                (user_id, day_of_week, available, preferred_start, preferred_end, note, now),
+            )
+        conn.commit()
+
+
+def get_availability_map():
+    """Returns {user_id: {day_of_week: row}} for all staff. Availability is
+    set per day-of-week (not per specific date), so this is not month/week scoped."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM availability").fetchall()
+    result = {}
+    for r in rows:
+        result.setdefault(r["user_id"], {})[r["day_of_week"]] = dict(r)
+    return result
+
+
+#
+# //Shifts//
+#
+
+def get_week_start(for_date: date) -> date:
+    """Return the Monday of the week containing for_date."""
+    return for_date - timedelta(days=for_date.weekday())
+
+
+def get_shifts_for_week(week_start: str):
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT s.*, u.full_name, u.role as user_role
+               FROM shifts s
+               LEFT JOIN users u ON u.id = s.user_id
+               WHERE s.week_start=?
+               ORDER BY s.day_date, s.start_time""",
+            (week_start,),
+        ).fetchall()
+
+
+def get_shifts_for_month(year: int, month: int):
+    """Return all shifts for the given calendar month."""
+    first = date(year, month, 1).isoformat()
+    last  = date(year, month, calendar.monthrange(year, month)[1]).isoformat()
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT s.*, u.full_name, u.role as user_role
+               FROM shifts s
+               LEFT JOIN users u ON u.id = s.user_id
+               WHERE s.day_date >= ? AND s.day_date <= ?
+               ORDER BY s.day_date, s.start_time""",
+            (first, last),
+        ).fetchall()
+
+
+def get_shifts_for_user_week(user_id, week_start):
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM shifts WHERE user_id=? AND week_start=? ORDER BY day_date, start_time",
+            (user_id, week_start),
+        ).fetchall()
+
+
+def get_shift_by_id(shift_id):
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT s.*, u.full_name FROM shifts s
+               LEFT JOIN users u ON u.id=s.user_id
+               WHERE s.id=?""",
+            (shift_id,),
+        ).fetchone()
+
+
+def create_shift(user_id, week_start, day_date, start_time, end_time, role_label, notes, created_by):
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO shifts (user_id,week_start,day_date,start_time,end_time,role_label,notes,created_by) VALUES (?,?,?,?,?,?,?,?)",
+            (user_id, week_start, day_date, start_time, end_time, role_label, notes, created_by),
+        )
+        conn.commit()
+        shift_id = cur.lastrowid
+
+    # //Fair-shift tracking//
+    _update_fair_tracking(shift_id, day_date, end_time)
+    return shift_id
+
+
+def update_shift(shift_id, user_id, day_date, start_time, end_time, role_label, notes):
+    week_start = get_week_start(date.fromisoformat(day_date)).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE shifts SET user_id=?,week_start=?,day_date=?,start_time=?,end_time=?,role_label=?,notes=? WHERE id=?",
+            (user_id, week_start, day_date, start_time, end_time, role_label, notes, shift_id),
+        )
+        conn.execute("DELETE FROM shift_fair_tracking WHERE shift_id=?", (shift_id,))
+        conn.commit()
+    _update_fair_tracking(shift_id, day_date, end_time)
+
+
+def delete_shift(shift_id):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM shifts WHERE id=?", (shift_id,))
+        conn.commit()
+
+
+def _update_fair_tracking(shift_id, day_date, end_time):
+    d = date.fromisoformat(day_date)
+    weekday = d.weekday()  # 0=Mon 6=Sun
+    is_friday_night = 1 if weekday == 4 else 0
+    is_weekend = 1 if weekday >= 5 else 0
+    try:
+        end_hour = int(end_time.split(":")[0])
+    except Exception:
+        end_hour = 0
+    is_closing = 1 if end_hour >= 22 or end_hour == 0 else 0
+
+    row = get_shift_by_id(shift_id)
+    if not row or not row["user_id"]:
+        return
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO shift_fair_tracking (user_id,shift_id,is_friday_night,is_closing,is_weekend) VALUES (?,?,?,?,?)",
+            (row["user_id"], shift_id, is_friday_night, is_closing, is_weekend),
+        )
+        conn.commit()
+
+
+def check_shift_overlap(user_id, day_date, start_time, end_time, exclude_id=None):
+    """Return True if there's an overlapping shift for this user on this day."""
+    with get_conn() as conn:
+        q = """SELECT id FROM shifts
+               WHERE user_id=? AND day_date=? AND id!=?
+               AND start_time < ? AND end_time > ?"""
+        exclude = exclude_id or -1
+        row = conn.execute(q, (user_id, day_date, exclude, end_time, start_time)).fetchone()
+    return row is not None
+
+
+def get_weekly_hours(user_id, week_start):
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT start_time, end_time FROM shifts WHERE user_id=? AND week_start=?",
+            (user_id, week_start),
+        ).fetchall()
+    total = 0.0
+    for r in rows:
+        try:
+            sh, sm = map(int, r["start_time"].split(":"))
+            eh, em = map(int, r["end_time"].split(":"))
+            diff = (eh * 60 + em) - (sh * 60 + sm)
+            if diff < 0:
+                diff += 1440
+            total += diff / 60
+        except Exception:
+            pass
+    return total
+
+
+def get_overtime_flags(week_start):
+    """Return list of dicts for users whose *scheduled* hours exceed 40 in a week."""
+    with get_conn() as conn:
+        users = conn.execute(
+            """SELECT DISTINCT u.id, u.full_name
+               FROM shifts s JOIN users u ON u.id = s.user_id
+               WHERE s.week_start = ? AND u.active = 1""",
+            (week_start,),
+        ).fetchall()
+    flags = []
+    for u in users:
+        h = get_weekly_hours(u["id"], week_start)
+        if h > 40:
+            flags.append({
+                "user_id": u["id"],
+                "full_name": u["full_name"],
+                "scheduled_hours": round(h, 1),
+                "overtime_hours": round(h - 40, 1),
+            })
+    return flags
+
+
+def check_role_coverage(week_start):
+    """Return list of (day_date, issue_string) for days missing a required role.
+
+    Checks shifts.role_label — the actual role someone is working that night.
+    Opener and Closer are bartender sub-roles and satisfy the Bartender coverage
+    requirement (an opener or closer is always a bartender working that shift type).
+    """
+    # //Role labels that count as having a Bartender on for coverage purposes//
+    BARTENDER_EQUIV = {"Bartender", "Opener", "Closer"}
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT day_date, role_label FROM shifts WHERE week_start = ?",
+            (week_start,),
+        ).fetchall()
+
+    roles_by_day = {}
+    for r in rows:
+        roles_by_day.setdefault(r["day_date"], set())
+        if r["role_label"]:
+            roles_by_day[r["day_date"]].add(r["role_label"])
+
+    issues = []
+    for day, roles in sorted(roles_by_day.items()):
+        if not roles.intersection(BARTENDER_EQUIV):
+            issues.append((day, "No Bartender assigned"))
+        if "Manager on Duty" not in roles:
+            issues.append((day, "No Manager on Duty (MOD) assigned"))
+    return issues
+
+
+def get_fair_schedule_stats():
+    """Returns {user_id: {full_name, total_shifts, friday_nights, closing, weekend}}"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT u.id, u.full_name,
+                      COUNT(ft.id)            as total_shifts,
+                      SUM(ft.is_friday_night) as friday_nights,
+                      SUM(ft.is_closing)      as closing,
+                      SUM(ft.is_weekend)      as weekend
+               FROM shift_fair_tracking ft
+               JOIN users u ON u.id=ft.user_id
+               GROUP BY u.id, u.full_name""",
+        ).fetchall()
+    return {r["id"]: dict(r) for r in rows}
+
+
+def get_upcoming_shifts(user_id, limit=5):
+    """
+    Next N shifts for a user that haven't finished yet.
+    Overnight shifts (end_time < start_time, e.g. 22:00–02:00) are never
+    excluded on their start day — only standard shifts whose end_time has passed.
+    """
+    today    = date.today().isoformat()
+    now_time = datetime.now().strftime("%H:%M")
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT s.*, u.full_name
+               FROM shifts s
+               LEFT JOIN users u ON u.id = s.user_id
+               WHERE s.user_id = ?
+                 AND s.day_date >= ?
+                 AND NOT (
+                       s.day_date = ?
+                       AND s.end_time > s.start_time
+                       AND s.end_time <= ?
+                 )
+               ORDER BY s.day_date, s.start_time
+               LIMIT ?""",
+            (user_id, today, today, now_time, limit),
+        ).fetchall()
+
+
+#
+# //Templates//
+#
+
+def get_all_templates():
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT t.*, u.full_name as creator,
+                      (SELECT COUNT(*) FROM template_slots ts WHERE ts.template_id = t.id) as slot_count
+               FROM templates t
+               LEFT JOIN users u ON u.id=t.created_by
+               ORDER BY t.created_at DESC"""
+        ).fetchall()
+
+
+def get_template_by_id(template_id):
+    with get_conn() as conn:
+        return conn.execute("SELECT * FROM templates WHERE id=?", (template_id,)).fetchone()
+
+
+def get_template_slots(template_id):
+    with get_conn() as conn:
+        # //Migrate: add user_id column if missing (for existing databases)//
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(template_slots)").fetchall()]
+        if "user_id" not in cols:
+            conn.execute("ALTER TABLE template_slots ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
+            conn.commit()
+        return conn.execute(
+            """SELECT ts.*, u.full_name as assigned_name
+               FROM template_slots ts
+               LEFT JOIN users u ON u.id = ts.user_id
+               WHERE ts.template_id=? ORDER BY ts.day_of_week, ts.start_time""",
+            (template_id,),
+        ).fetchall()
+
+
+def create_template(name, description, created_by):
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO templates (name,description,created_by) VALUES (?,?,?)",
+            (name, description, created_by),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def delete_template(template_id):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM templates WHERE id=?", (template_id,))
+        conn.commit()
+
+
+def add_template_slot(template_id, day_of_week, start_time, end_time, user_id=None, role_label=""):
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO template_slots (template_id,day_of_week,start_time,end_time,role_label,user_id) VALUES (?,?,?,?,?,?)",
+            (template_id, day_of_week, start_time, end_time, role_label or "", user_id or None),
+        )
+        conn.commit()
+
+
+def delete_template_slot(slot_id):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM template_slots WHERE id=?", (slot_id,))
+        conn.commit()
+
+
+def apply_template_to_month(template_id, year, month, created_by, skip_existing=True):
+    """
+    Generate shifts from a template for every occurrence of each slot's
+    day-of-week within the given calendar month.
+
+    If skip_existing is True, a slot is skipped for a date where a shift
+    with the same user/time already exists — avoids duplicates on re-apply.
+
+    Returns (created_ids, skipped_count).
+    """
+
+    slots = get_template_slots(template_id)
+    if not slots:
+        return [], 0
+
+    days_in_month = calendar.monthrange(year, month)[1]
+    created = []
+    skipped = 0
+
+    for slot in slots:
+        target_dow = slot["day_of_week"]  # 0=Mon .. 6=Sun
+        for day_num in range(1, days_in_month + 1):
+            d = date(year, month, day_num)
+            if d.weekday() != target_dow:
+                continue
+
+            day_date = d.isoformat()
+            week_start_str = get_week_start(d).isoformat()
+
+            if skip_existing:
+                with get_conn() as conn:
+                    dup = conn.execute(
+                        """SELECT id FROM shifts
+                           WHERE day_date=? AND start_time=? AND end_time=?
+                           AND (user_id=? OR (user_id IS NULL AND ? IS NULL))""",
+                        (day_date, slot["start_time"], slot["end_time"],
+                         slot["user_id"], slot["user_id"]),
+                    ).fetchone()
+                if dup:
+                    skipped += 1
+                    continue
+
+            sid = create_shift(
+                user_id=slot["user_id"],
+                week_start=week_start_str,
+                day_date=day_date,
+                start_time=slot["start_time"],
+                end_time=slot["end_time"],
+                role_label=slot["role_label"] or "",
+                notes="",
+                created_by=created_by,
+            )
+            created.append(sid)
+
+    return created, skipped
+
+
+#
+# //Time Records//
+#
+
+def get_open_record(user_id):
+    """Return an open (no clock_out) time record for this user, if any."""
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM time_records WHERE user_id=? AND clock_out IS NULL ORDER BY clock_in DESC LIMIT 1",
+            (user_id,),
+        ).fetchone()
+
+
+def get_clocked_in_user_ids():
+    """Return a set of user IDs that currently have an open time record.
+
+    Used by any view that needs to show clocked-in status for multiple staff
+    at once, avoiding an N+1 query (one per staff member).
+    """
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT user_id FROM time_records WHERE clock_out IS NULL"
+        ).fetchall()
+    return {row["user_id"] for row in rows}
+
+
+def clock_in(user_id):
+    now = datetime.now()
+    now_str = now.isoformat(timespec="seconds")
+    today = now.date().isoformat()
+
+    # //Find the best-matching shift for this clock-in (within ±1 h of shift start)//
+    matched_shift_id = None
+    with get_conn() as conn:
+        shifts_today = conn.execute(
+            "SELECT id, start_time FROM shifts WHERE user_id=? AND day_date=? ORDER BY start_time",
+            (user_id, today),
+        ).fetchall()
+    if shifts_today:
+        best, best_delta = None, None
+        for s in shifts_today:
+            try:
+                sh, sm = map(int, s["start_time"].split(":"))
+                shift_dt = now.replace(hour=sh, minute=sm, second=0, microsecond=0)
+                delta = abs((now - shift_dt).total_seconds())
+                if delta <= 3600 and (best_delta is None or delta < best_delta):
+                    best, best_delta = s, delta
+            except Exception:
+                continue
+        if best:
+            matched_shift_id = best["id"]
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO time_records (user_id, clock_in, shift_id) VALUES (?,?,?)",
+            (user_id, now_str, matched_shift_id),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def clock_out(record_id, break_mins=0, notes=""):
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE time_records SET clock_out=?, break_mins=?, notes=? WHERE id=?",
+            (now, break_mins, notes, record_id),
+        )
+        conn.commit()
+
+
+def get_time_records(user_id=None, start_date=None, end_date=None):
+    with get_conn() as conn:
+        q = """SELECT tr.*, u.full_name, u.username,
+                      e.full_name as editor_name
+               FROM time_records tr
+               JOIN users u ON u.id=tr.user_id
+               LEFT JOIN users e ON e.id=tr.edited_by
+               WHERE 1=1"""
+        params = []
+        if user_id:
+            q += " AND tr.user_id=?"
+            params.append(user_id)
+        if start_date:
+            q += " AND date(tr.clock_in)>=?"
+            params.append(start_date)
+        if end_date:
+            q += " AND date(tr.clock_in)<=?"
+            params.append(end_date)
+        q += " ORDER BY tr.clock_in DESC"
+        return conn.execute(q, params).fetchall()
+
+
+def edit_time_record(record_id, clock_in, clock_out, break_mins, notes, edited_by):
+    now = datetime.utcnow().isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE time_records SET clock_in=?,clock_out=?,break_mins=?,notes=?,edited_by=?,edited_at=? WHERE id=?",
+            (clock_in, clock_out, break_mins, notes, edited_by, now, record_id),
+        )
+        conn.commit()
+
+
+def delete_time_record(record_id):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM time_records WHERE id=?", (record_id,))
+        conn.commit()
+
+
+def calc_hours(record) -> float:
+    """Calculate worked hours from a time_record row."""
+    try:
+        ci = datetime.fromisoformat(record["clock_in"])
+        co = datetime.fromisoformat(record["clock_out"])
+        diff = (co - ci).total_seconds() / 3600
+        diff -= record["break_mins"] / 60
+        return max(0.0, diff)
+    except Exception:
+        return 0.0
+
+
+def calc_punctuality(record):
+    """
+    Compare clock_in time against the scheduled shift start for that user/date.
+    Returns a dict:
+        scheduled_start — "HH:MM" or None
+        delta_minutes   — int (positive = late, negative = early, 0 = on time)
+        label           — "early" | "on time" | "late" | None (no shift found)
+    """
+    try:
+        ci = datetime.fromisoformat(record["clock_in"])
+        clock_date = ci.date().isoformat()
+        user_id    = record["user_id"]
+    except Exception:
+        return {"scheduled_start": None, "delta_minutes": 0, "label": None}
+
+    with get_conn() as conn:
+        shift = conn.execute(
+            "SELECT start_time FROM shifts WHERE user_id=? AND day_date=? ORDER BY start_time LIMIT 1",
+            (user_id, clock_date),
+        ).fetchone()
+
+    if not shift:
+        return {"scheduled_start": None, "delta_minutes": 0, "label": None}
+
+    try:
+        sh, sm = map(int, shift["start_time"].split(":"))
+        scheduled = ci.replace(hour=sh, minute=sm, second=0, microsecond=0)
+        delta = int((ci - scheduled).total_seconds() // 60)
+        if delta <= -1:
+            label = "early"
+        elif delta >= 1:
+            label = "late"
+        else:
+            label = "on time"
+        return {"scheduled_start": shift["start_time"], "delta_minutes": delta, "label": label}
+    except Exception:
+        return {"scheduled_start": None, "delta_minutes": 0, "label": None}
+
+
+def calc_clock_out_punctuality(record):
+    """
+    Compare clock_out time against the scheduled shift end for that user/date.
+    Returns a dict:
+        scheduled_end — "HH:MM" or None
+        delta_minutes — int (positive = late, negative = early, 0 = on time)
+        label         — "early" | "on time" | "late" | None (no shift/no clock-out)
+    """
+    try:
+        _co_val = record["clock_out"]
+    except Exception:
+        _co_val = None
+    if not _co_val:
+        return {"scheduled_end": None, "delta_minutes": 0, "label": None}
+    try:
+        co = datetime.fromisoformat(record["clock_out"])
+        clock_date = co.date().isoformat()
+        user_id = record["user_id"]
+    except Exception:
+        return {"scheduled_end": None, "delta_minutes": 0, "label": None}
+
+    with get_conn() as conn:
+        shift = conn.execute(
+            "SELECT end_time FROM shifts WHERE user_id=? AND day_date=? ORDER BY start_time LIMIT 1",
+            (user_id, clock_date),
+        ).fetchone()
+
+    if not shift:
+        return {"scheduled_end": None, "delta_minutes": 0, "label": None}
+
+    try:
+        eh, em = map(int, shift["end_time"].split(":"))
+        scheduled_end = co.replace(hour=eh, minute=em, second=0, microsecond=0)
+        delta = int((co - scheduled_end).total_seconds() // 60)
+        if delta <= -1:
+            label = "early"
+        elif delta >= 1:
+            label = "late"
+        else:
+            label = "on time"
+        return {"scheduled_end": shift["end_time"], "delta_minutes": delta, "label": label}
+    except Exception:
+        return {"scheduled_end": None, "delta_minutes": 0, "label": None}
+
+
+def calc_daily_ot(record) -> float:
+    """
+    Return overtime hours for a single time record.
+
+    Rules:
+    - No clock_out yet → 0.0 (shift still open)
+    - No linked shift (shift_id is NULL) → entire worked duration is OT
+    - Linked shift found → max(0, clock_out - shift.end_time) in hours
+    """
+    try:
+        if not record["clock_out"]:
+            return 0.0
+        co = datetime.fromisoformat(record["clock_out"])
+    except Exception:
+        return 0.0
+
+    # //No shift linked — whole duration is OT//
+    shift_id = record["shift_id"] if "shift_id" in record.keys() else None
+    if not shift_id:
+        return round(calc_hours(record), 2)
+
+    # //Look up the shift's end_time//
+    with get_conn() as conn:
+        shift = conn.execute(
+            "SELECT end_time, day_date FROM shifts WHERE id=?", (shift_id,)
+        ).fetchone()
+
+    if not shift or not shift["end_time"]:
+        # //shift_id set but shift missing/no end_time — treat as unlinked//
+        return round(calc_hours(record), 2)
+
+    try:
+        eh, em = map(int, shift["end_time"].split(":"))
+        # //Build scheduled end datetime on the shift's date//
+        shift_date = datetime.fromisoformat(shift["day_date"]).date()
+        scheduled_end = datetime.combine(shift_date, datetime.min.time()).replace(
+            hour=eh, minute=em, second=0, microsecond=0
+        )
+        # //Handle overnight shifts: if scheduled_end is before clock_out by more//
+        # //than 12h it's probably a date-boundary issue — nudge it forward a day//
+        if (co - scheduled_end).total_seconds() > 12 * 3600:
+            scheduled_end += timedelta(days=1)
+        ot_secs = (co - scheduled_end).total_seconds()
+        return round(max(0.0, ot_secs / 3600), 2)
+    except Exception:
+        return 0.0
+
+
+def get_shift_attendance_status(today_str: str) -> dict:
+    """
+    Returns a dict  {shift_id: status_string}  for every shift on today_str.
+
+    Status values
+    ─────────────
+    "active"      — currently clocked in, on time
+    "late_active" — currently clocked in, was late
+    "worked"      — clocked out, on time / early
+    "late"        — clocked out, was late
+    "noshow"      — shift start + buffer passed, no matching clock-in found
+    None          — shift hasn't started yet (within buffer window)
+
+    A clock-in record is matched to a specific shift when
+    clock_in falls within [shift_start − 2 h, shift_start + 1.5 h].
+    This means two shifts for the same person on the same day each get
+    their own independent colour.
+    """
+    settings = get_writeup_settings()
+    buffer   = settings.get("noshow_buffer_minutes", 10)
+    now      = datetime.now()
+
+    with get_conn() as conn:
+        shifts = conn.execute(
+            """SELECT s.id, s.user_id, s.start_time, s.end_time
+               FROM shifts s
+               WHERE s.day_date = ? AND s.user_id IS NOT NULL""",
+            (today_str,),
+        ).fetchall()
+
+        records = conn.execute(
+            """SELECT id, user_id, clock_in, clock_out, shift_id
+               FROM time_records
+               WHERE date(clock_in) = ?""",
+            (today_str,),
+        ).fetchall()
+
+    # //Index records by shift_id (primary) and user_id (fallback for old records)//
+    by_shift: dict  = {}          # shift_id → record
+    user_records: dict = defaultdict(list)  # user_id → [records without shift_id]
+    for r in records:
+        if r["shift_id"]:
+            by_shift[r["shift_id"]] = r
+        else:
+            user_records[r["user_id"]].append(r)
+
+    result = {}
+    for shift in shifts:
+        sid = shift["id"]
+        uid = shift["user_id"]
+
+        try:
+            sh, sm = map(int, shift["start_time"].split(":"))
+            shift_start = now.replace(hour=sh, minute=sm, second=0, microsecond=0)
+            cutoff      = shift_start + timedelta(minutes=buffer)
+        except Exception:
+            result[sid] = None
+            continue
+
+        # //Find matching time record: prefer exact shift_id match, fall back to ±1h window//
+        matching = by_shift.get(sid)
+        if matching is None:
+            for r in user_records[uid]:
+                try:
+                    ci = datetime.fromisoformat(r["clock_in"]).replace(second=0, microsecond=0)
+                    if shift_start - timedelta(hours=1) <= ci <= shift_start + timedelta(hours=1):
+                        if matching is None:
+                            matching = r
+                        else:
+                            ci_prev = datetime.fromisoformat(matching["clock_in"]).replace(second=0, microsecond=0)
+                            if abs((ci - shift_start).total_seconds()) < abs((ci_prev - shift_start).total_seconds()):
+                                matching = r
+                except Exception:
+                    continue
+
+        if matching:
+            try:
+                ci      = datetime.fromisoformat(matching["clock_in"])
+                is_late = ci.strftime("%H:%M") > shift["start_time"]
+                is_open = not matching["clock_out"]
+                if is_open and is_late:
+                    result[sid] = "late_active"
+                elif is_open:
+                    result[sid] = "active"
+                elif is_late:
+                    result[sid] = "late"
+                else:
+                    result[sid] = "worked"
+            except Exception:
+                result[sid] = "worked"
+        elif now >= cutoff:
+            result[sid] = "noshow"
+        else:
+            result[sid] = None
+
+    return result
+
+
+def get_worked_shift_ids(date_from: str, date_to: str) -> set:
+    """Return set of shift IDs that have a completed (clocked-out) time record
+    in the given date range.  Used to colour past shifts on the schedule."""
+    with get_conn() as conn:
+        # //Direct match via shift_id FK//
+        by_id = conn.execute(
+            """SELECT tr.shift_id
+               FROM time_records tr
+               WHERE tr.shift_id IS NOT NULL
+                 AND tr.clock_out IS NOT NULL
+                 AND date(tr.clock_in) >= ?
+                 AND date(tr.clock_in) <= ?""",
+            (date_from, date_to),
+        ).fetchall()
+        worked = {r["shift_id"] for r in by_id}
+
+        # //Fallback: records without shift_id — match by user + approximate clock-in time//
+        orphans = conn.execute(
+            """SELECT tr.user_id, tr.clock_in
+               FROM time_records tr
+               WHERE tr.shift_id IS NULL
+                 AND tr.clock_out IS NOT NULL
+                 AND date(tr.clock_in) >= ?
+                 AND date(tr.clock_in) <= ?""",
+            (date_from, date_to),
+        ).fetchall()
+        if orphans:
+            shifts = conn.execute(
+                """SELECT id, user_id, day_date, start_time
+                   FROM shifts
+                   WHERE day_date >= ? AND day_date <= ? AND user_id IS NOT NULL""",
+                (date_from, date_to),
+            ).fetchall()
+            for r in orphans:
+                try:
+                    ci = datetime.fromisoformat(r["clock_in"])
+                    ci_day = ci.date().isoformat()
+                except Exception:
+                    continue
+                for s in shifts:
+                    if s["user_id"] != r["user_id"] or s["day_date"] != ci_day:
+                        continue
+                    try:
+                        sh, sm = map(int, s["start_time"].split(":"))
+                        shift_start = datetime.combine(ci.date(), datetime.min.time()).replace(
+                            hour=sh, minute=sm
+                        )
+                        if abs((ci - shift_start).total_seconds()) <= 3600:
+                            worked.add(s["id"])
+                    except Exception:
+                        continue
+    return worked
+
+
+def get_all_users_availability():
+    """Returns {user_id: {day_of_week(str): row_dict}} for all staff."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM availability").fetchall()
+    result = {}
+    for r in rows:
+        result.setdefault(str(r["user_id"]), {})[str(r["day_of_week"])] = {
+            "available": r["available"],
+            "preferred_start": r["preferred_start"],
+            "preferred_end": r["preferred_end"],
+            "note": r["note"],
+        }
+    return result
+
+
+#
+# //Login security — brute-force lockout//
+#
+
+_LOGIN_MAX_ATTEMPTS = 5
+_LOGIN_LOCKOUT_MINS = 15
+
+
+def record_login_failure(user_id: int) -> tuple:
+    """
+    Increment failed_attempts for a user.
+    When the threshold is hit, set locked_until = now + lockout period.
+    Returns (new_attempt_count, locked_until_str_or_None).
+    """
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET failed_attempts = failed_attempts + 1 WHERE id = ?",
+            (user_id,),
+        )
+        row = conn.execute(
+            "SELECT failed_attempts FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        new_count = row["failed_attempts"] if row else 1
+        locked_until = None
+        if new_count >= _LOGIN_MAX_ATTEMPTS:
+            locked_until = (
+                datetime.utcnow() + timedelta(minutes=_LOGIN_LOCKOUT_MINS)
+            ).isoformat()
+            conn.execute(
+                "UPDATE users SET locked_until = ? WHERE id = ?",
+                (locked_until, user_id),
+            )
+        conn.commit()
+    return new_count, locked_until
+
+
+def clear_login_failures(user_id: int):
+    """Reset failed attempt counter and lockout on successful login."""
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?",
+            (user_id,),
+        )
+        conn.commit()
+
+
+def get_account_lockout(user_id: int) -> tuple:
+    """
+    Returns (is_locked: bool, unlock_at: datetime | None).
+    If the lockout window has passed, auto-clears the lock.
+    """
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT locked_until FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+    if not row or not row["locked_until"]:
+        return False, None
+    try:
+        unlock_at = datetime.fromisoformat(row["locked_until"])
+    except Exception:
+        return False, None
+    if datetime.utcnow() < unlock_at:
+        return True, unlock_at
+    # //Lockout expired — clear it//
+    clear_login_failures(user_id)
+    return False, None
+
+
+def get_payroll_summary(start_date, end_date):
+    records = get_time_records(start_date=start_date, end_date=end_date)
+    # //Fetch hourly rates for all users up front//
+    with get_conn() as conn:
+        rate_rows = conn.execute("SELECT id, hourly_rate FROM users").fetchall()
+    hourly_rates = {r["id"]: (r["hourly_rate"] or 0.0) for r in rate_rows}
+
+    summary = {}
+    for r in records:
+        uid = r["user_id"]
+        if uid not in summary:
+            summary[uid] = {
+                "user_id": uid,
+                "full_name": r["full_name"],
+                "username": r["username"],
+                "hourly_rate": hourly_rates.get(uid, 0.0),
+                "total_hours": 0.0,
+                "overtime_hours": 0.0,
+            }
+        if r["clock_out"]:
+            h  = calc_hours(r)
+            ot = calc_daily_ot(r)
+            summary[uid]["total_hours"]    += h
+            summary[uid]["overtime_hours"] += ot
+    for uid in summary:
+        t    = summary[uid]["total_hours"]
+        ot   = summary[uid]["overtime_hours"]
+        reg  = max(0.0, t - ot)
+        rate = summary[uid]["hourly_rate"]
+        summary[uid]["regular_hours"]  = round(reg, 2)
+        summary[uid]["overtime_hours"] = round(ot, 2)
+        # //Daily OT at 1.5x; if no rate set, dollar amounts will be 0//
+        summary[uid]["regular_pay"]  = round(reg * rate, 2)
+        summary[uid]["overtime_pay"] = round(ot * rate * 1.5, 2)
+        summary[uid]["total_pay"]    = round(summary[uid]["regular_pay"] + summary[uid]["overtime_pay"], 2)
+    return list(summary.values())
+
+
+#
+# //Swap Requests//
+#
+
+def create_swap_request(requester_id, target_id, shift_id, target_shift_id, reason):
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO swap_requests (requester_id,target_id,shift_id,target_shift_id,reason) VALUES (?,?,?,?,?)",
+            (requester_id, target_id, shift_id, target_shift_id, reason),
+        )
+        conn.commit()
+        swap_id = cur.lastrowid
+
+    requester = get_user_by_id(requester_id)
+    requester_name = requester["full_name"] if requester else "Someone"
+    create_notification(
+        target_id,
+        f"{requester_name} has requested a shift swap with you.",
+        link="/swaps",
+    )
+    return swap_id
+
+
+def get_swap_requests(status=None, user_id=None):
+    with get_conn() as conn:
+        q = """SELECT sr.*,
+                      req.full_name as requester_name,
+                      tgt.full_name as target_name,
+                      s.day_date, s.start_time, s.end_time, s.role_label,
+                      rev.full_name as reviewer_name
+               FROM swap_requests sr
+               JOIN users req ON req.id=sr.requester_id
+               JOIN users tgt ON tgt.id=sr.target_id
+               JOIN shifts s ON s.id=sr.shift_id
+               LEFT JOIN users rev ON rev.id=sr.reviewed_by
+               WHERE 1=1"""
+        params = []
+        if status:
+            q += " AND sr.status=?"
+            params.append(status)
+        if user_id:
+            q += " AND (sr.requester_id=? OR sr.target_id=?)"
+            params.extend([user_id, user_id])
+        q += " ORDER BY sr.created_at DESC"
+        return conn.execute(q, params).fetchall()
+
+
+def review_swap_request(swap_id, status, reviewed_by):
+    now = datetime.utcnow().isoformat()
+    with get_conn() as conn:
+        swap = conn.execute("SELECT * FROM swap_requests WHERE id=?", (swap_id,)).fetchone()
+        conn.execute(
+            "UPDATE swap_requests SET status=?,reviewed_by=?,reviewed_at=? WHERE id=?",
+            (status, reviewed_by, now, swap_id),
+        )
+        # //If approved, swap the shifts//
+        if status == "approved" and swap:
+            conn.execute(
+                "UPDATE shifts SET user_id=? WHERE id=?",
+                (swap["target_id"], swap["shift_id"]),
+            )
+            if swap["target_shift_id"]:
+                conn.execute(
+                    "UPDATE shifts SET user_id=? WHERE id=?",
+                    (swap["requester_id"], swap["target_shift_id"]),
+                )
+        conn.commit()
+
+    # //Rebuild fair-tracking rows for reassigned shifts so stats stay accurate//
+    if status == "approved" and swap:
+        shift1 = get_shift_by_id(swap["shift_id"])
+        if shift1:
+            _update_fair_tracking(shift1["id"], shift1["day_date"], shift1["end_time"])
+        if swap["target_shift_id"]:
+            shift2 = get_shift_by_id(swap["target_shift_id"])
+            if shift2:
+                _update_fair_tracking(shift2["id"], shift2["day_date"], shift2["end_time"])
+
+    if swap:
+        verb = "approved" if status == "approved" else "rejected"
+        create_notification(
+            swap["requester_id"],
+            f"Your swap request has been {verb}.",
+            link="/swaps",
+        )
+        create_notification(
+            swap["target_id"],
+            f"A swap request involving you has been {verb}.",
+            link="/swaps",
+        )
+
+
+def respond_swap_as_target(swap_id: int, target_id: int, accepted: bool) -> bool:
+    """
+    Called when the target employee accepts or rejects a swap request.
+    Returns True on success, False if swap not found / already responded.
+
+    Status machine:
+      created          → status='pending',  target_status=NULL  (awaiting target)
+      target accepts   → status='pending',  target_status='accepted'  (awaiting admin)
+      target rejects   → status='rejected', target_status='rejected'  (closed)
+      admin approves   → status='approved', target_status='accepted'
+      admin rejects    → status='rejected', target_status='accepted'
+    """
+    with get_conn() as conn:
+        swap = conn.execute(
+            "SELECT * FROM swap_requests WHERE id=? AND target_id=?",
+            (swap_id, target_id),
+        ).fetchone()
+        if not swap:
+            return False
+        # //Only respond once, and only when still awaiting target//
+        if swap["target_status"] is not None:
+            return False
+        if swap["status"] != "pending":
+            return False
+
+        new_target_status = "accepted" if accepted else "rejected"
+        new_status = "rejected" if not accepted else "pending"
+        conn.execute(
+            "UPDATE swap_requests SET target_status=?, status=? WHERE id=?",
+            (new_target_status, new_status, swap_id),
+        )
+        conn.commit()
+
+    target = get_user_by_id(target_id)
+    target_name = target["full_name"] if target else "Your colleague"
+    if accepted:
+        create_notification(
+            swap["requester_id"],
+            f"{target_name} accepted your swap request — awaiting admin approval.",
+            link="/swaps",
+        )
+    else:
+        create_notification(
+            swap["requester_id"],
+            f"{target_name} declined your swap request.",
+            link="/swaps",
+        )
+    return True
+
+
+#
+# //Tips//
+#
+
+
+
+def _tip_snapshot(conn, tip_id) -> str:
+    """JSON snapshot of a tip record + distributions for the audit log."""
+    tip = conn.execute("SELECT * FROM tip_records WHERE id=?", (tip_id,)).fetchone()
+    dists = conn.execute(
+        """SELECT td.*, u.full_name, u.role as user_role
+           FROM tip_distributions td JOIN users u ON u.id=td.user_id
+           WHERE td.tip_id=?""",
+        (tip_id,),
+    ).fetchall()
+    return json.dumps({
+        "tip": dict(tip) if tip else {},
+        "distributions": [dict(d) for d in dists],
+    })
+
+
+def _write_tip_audit(conn, tip_id, action, actor_id, actor_name, note, snapshot):
+    conn.execute(
+        """INSERT INTO tip_audit_log (tip_id, action, actor_id, actor_name, note, snapshot)
+           VALUES (?,?,?,?,?,?)""",
+        (tip_id, action, actor_id, actor_name, note, snapshot),
+    )
+
+
+def _compute_tip_shares(distributions, total_tips):
+    total_hours = sum(d["hours"] for d in distributions)
+    shares = []
+    for d in distributions:
+        raw = (d["hours"] / total_hours * total_tips) if total_hours > 0 else 0
+        shares.append({
+            "user_id": d["user_id"],
+            "hours": d["hours"],
+            "share": round(raw, 2),
+            "role_snapshot": d.get("role_snapshot", ""),
+        })
+    remainder = round(total_tips - sum(s["share"] for s in shares), 2)
+    if remainder and shares:
+        top = max(shares, key=lambda s: s["hours"])
+        top["share"] = round(top["share"] + remainder, 2)
+    return shares
+
+
+def create_tip_record(tip_date, total_tips, distributions, created_by, note=""):
+    """distributions: list of {user_id, hours[, role_snapshot]}"""
+    with get_conn() as conn:
+        user_roles = {r["id"]: r["role"] for r in conn.execute("SELECT id, role FROM users").fetchall()}
+        actor = conn.execute("SELECT full_name FROM users WHERE id=?", (created_by,)).fetchone()
+        actor_name = actor["full_name"] if actor else str(created_by)
+        for d in distributions:
+            if not d.get("role_snapshot"):
+                d["role_snapshot"] = user_roles.get(d["user_id"], "")
+
+        cur = conn.execute(
+            "INSERT INTO tip_records (tip_date, total_tips, created_by, note) VALUES (?,?,?,?)",
+            (tip_date, total_tips, created_by, note or ""),
+        )
+        tip_id = cur.lastrowid
+
+        for s in _compute_tip_shares(distributions, total_tips):
+            conn.execute(
+                "INSERT INTO tip_distributions (tip_id,user_id,hours,share,role_snapshot) VALUES (?,?,?,?,?)",
+                (tip_id, s["user_id"], s["hours"], s["share"], s["role_snapshot"]),
+            )
+
+        snapshot = _tip_snapshot(conn, tip_id)
+        _write_tip_audit(conn, tip_id, "created", created_by, actor_name, note, snapshot)
+        conn.commit()
+        return tip_id
+
+
+def get_tip_records():
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT tr.*, u.full_name as creator
+               FROM tip_records tr
+               LEFT JOIN users u ON u.id=tr.created_by
+               ORDER BY tr.tip_date DESC""",
+        ).fetchall()
+
+
+def get_tip_distributions(tip_id):
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT td.*, u.full_name
+               FROM tip_distributions td
+               JOIN users u ON u.id=td.user_id
+               WHERE td.tip_id=?
+               ORDER BY td.share DESC, u.full_name""",
+            (tip_id,),
+        ).fetchall()
+
+
+def get_tip_audit_log(tip_id=None):
+    """Return audit entries for one tip (tip_id given) or all tips (tip_id=None)."""
+    with get_conn() as conn:
+        if tip_id is not None:
+            return conn.execute(
+                "SELECT * FROM tip_audit_log WHERE tip_id=? ORDER BY created_at ASC",
+                (tip_id,),
+            ).fetchall()
+        return conn.execute(
+            "SELECT * FROM tip_audit_log ORDER BY created_at DESC",
+        ).fetchall()
+
+
+def delete_tip_record(tip_id, actor_id=None, actor_name=""):
+    with get_conn() as conn:
+        snapshot = _tip_snapshot(conn, tip_id)
+        _write_tip_audit(conn, tip_id, "deleted", actor_id, actor_name or "unknown", None, snapshot)
+        conn.execute("DELETE FROM tip_records WHERE id=?", (tip_id,))
+        conn.commit()
+
+
+def update_tip_record(tip_id, tip_date, total_tips, distributions, actor_id=None, actor_name="", note=""):
+    """Replace distributions wholesale and update header fields."""
+    with get_conn() as conn:
+        user_roles = {r["id"]: r["role"] for r in conn.execute("SELECT id, role FROM users").fetchall()}
+        for d in distributions:
+            if not d.get("role_snapshot"):
+                d["role_snapshot"] = user_roles.get(d["user_id"], "")
+
+        conn.execute(
+            "UPDATE tip_records SET tip_date=?, total_tips=?, note=? WHERE id=?",
+            (tip_date, total_tips, note or "", tip_id),
+        )
+        conn.execute("DELETE FROM tip_distributions WHERE tip_id=?", (tip_id,))
+
+        for s in _compute_tip_shares(distributions, total_tips):
+            conn.execute(
+                "INSERT INTO tip_distributions (tip_id,user_id,hours,share,role_snapshot) VALUES (?,?,?,?,?)",
+                (tip_id, s["user_id"], s["hours"], s["share"], s["role_snapshot"]),
+            )
+
+        snapshot = _tip_snapshot(conn, tip_id)
+        _write_tip_audit(conn, tip_id, "edited", actor_id, actor_name or "unknown", note, snapshot)
+        conn.commit()
+
+
+#
+# //Notifications//
+#
+
+def create_notification(user_id, message, link=None):
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO notifications (user_id, message, link) VALUES (?,?,?)",
+            (user_id, message, link),
+        )
+        conn.commit()
+
+
+def get_notifications(user_id, unread_only=False):
+    with get_conn() as conn:
+        q = "SELECT * FROM notifications WHERE user_id=?"
+        if unread_only:
+            q += " AND read=0"
+        q += " ORDER BY created_at DESC LIMIT 50"
+        return conn.execute(q, (user_id,)).fetchall()
+
+
+def count_unread_notifications(user_id):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) as n FROM notifications WHERE user_id=? AND read=0",
+            (user_id,),
+        ).fetchone()
+        return row["n"] if row else 0
+
+
+def mark_notifications_read(user_id):
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE notifications SET read=1 WHERE user_id=?",
+            (user_id,),
+        )
+        conn.commit()
+
+
+def reset_user_pin(user_id):
+    with get_conn() as conn:
+        conn.execute("UPDATE users SET pin='' WHERE id=?", (user_id,))
+        conn.commit()
+
+
+#
+# //Writeup Settings//
+#
+
+def get_writeup_settings():
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM writeup_settings WHERE id=1").fetchone()
+        return dict(row) if row else {"suspension_threshold": 3, "suspension_enabled": 1, "noshow_buffer_minutes": 10, "lateness_minutes": 15, "trusted_device_token": None}
+
+
+def update_writeup_settings(threshold, enabled, noshow_buffer_minutes=10, lateness_minutes=15):
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE writeup_settings SET suspension_threshold=?, suspension_enabled=?, noshow_buffer_minutes=?, lateness_minutes=? WHERE id=1",
+            (threshold, 1 if enabled else 0, max(0, int(noshow_buffer_minutes)), max(0, int(lateness_minutes))),
+        )
+        conn.commit()
+
+
+#
+# //Writeups//
+#
+
+def get_writeups(user_id=None, page=1, per_page=50):
+    offset = (max(1, page) - 1) * per_page
+    with get_conn() as conn:
+        q = """SELECT w.*, u.full_name as staff_name, u.username,
+                      iss.full_name as issuer_name
+               FROM writeups w
+               JOIN users u ON u.id=w.user_id
+               JOIN users iss ON iss.id=w.issued_by
+               WHERE 1=1"""
+        params = []
+        if user_id:
+            q += " AND w.user_id=?"
+            params.append(user_id)
+        q += " ORDER BY w.created_at DESC LIMIT ? OFFSET ?"
+        params.extend([per_page, offset])
+        return conn.execute(q, params).fetchall()
+
+
+def count_all_writeups(user_id=None):
+    with get_conn() as conn:
+        q = "SELECT COUNT(*) as n FROM writeups WHERE 1=1"
+        params = []
+        if user_id:
+            q += " AND user_id=?"
+            params.append(user_id)
+        row = conn.execute(q, params).fetchone()
+        return row["n"] if row else 0
+
+
+def count_writeups(user_id):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) as n FROM writeups WHERE user_id=?", (user_id,)
+        ).fetchone()
+        return row["n"] if row else 0
+
+
+def create_writeup(user_id, issued_by, notes, late_minutes=None, shift_date=None):
+    """
+    Issue a writeup. Returns (writeup_id, suspended: bool).
+
+    Admin accounts can never be written up — enforced here as a hard backstop
+    regardless of caller.
+    """
+    target = get_user_by_id(user_id)
+    if target and target["role"] == "admin":
+        return None, False
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO writeups (user_id, issued_by, notes, late_minutes, shift_date) VALUES (?,?,?,?,?)",
+            (user_id, issued_by, notes or "", late_minutes, shift_date),
+        )
+        conn.commit()
+        writeup_id = cur.lastrowid
+
+    # //Check suspension threshold//
+    settings = get_writeup_settings()
+    suspended = False
+    if settings["suspension_enabled"]:
+        total = count_writeups(user_id)
+        if total >= settings["suspension_threshold"]:
+            with get_conn() as conn:
+                conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
+                conn.commit()
+            suspended = True
+            create_notification(
+                user_id,
+                "Your account has been suspended due to multiple writeups. Please contact your manager.",
+            )
+
+    create_notification(
+        user_id,
+        "You have received a writeup. Please speak with your manager.",
+        link="/writeups/mine",
+    )
+
+    return writeup_id, suspended
+
+
+def delete_writeup(writeup_id):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM writeups WHERE id=?", (writeup_id,))
+        conn.commit()
+
+
+def unlock_user(user_id):
+    """Reactivate a suspended user (admin manual unlock)."""
+    with get_conn() as conn:
+        conn.execute("UPDATE users SET active=1 WHERE id=?", (user_id,))
+        conn.commit()
+    create_notification(
+        user_id,
+        "Your account has been unlocked by an admin. You may now log in again.",
+    )
+
+
+def check_and_issue_lateness_writeup(user_id, clock_in_dt: datetime):
+    """
+    Called after a successful clock-in. Finds the scheduled shift for today,
+    calculates how many minutes late the clock-in is, and auto-issues a writeup
+    if late_minutes >= writeup_settings.lateness_minutes (0 = disabled).
+    Returns (late_minutes, writeup_id) or (0, None).
+    """
+    today = clock_in_dt.date().isoformat()
+    with get_conn() as conn:
+        shift = conn.execute(
+            "SELECT * FROM shifts WHERE user_id=? AND day_date=? ORDER BY start_time LIMIT 1",
+            (user_id, today),
+        ).fetchone()
+    if not shift:
+        return 0, None
+
+    try:
+        sh, sm = map(int, shift["start_time"].split(":"))
+        shift_start = clock_in_dt.replace(hour=sh, minute=sm, second=0, microsecond=0)
+    except Exception:
+        return 0, None
+
+    late_minutes = int((clock_in_dt - shift_start).total_seconds() // 60)
+    if late_minutes <= 0:
+        return 0, None
+
+    settings = get_writeup_settings()
+    threshold = settings.get("lateness_minutes", 15)
+    if threshold <= 0 or late_minutes < threshold:
+        return late_minutes, None
+
+    # //Don't double-writeup: skip if a writeup already exists for this user today//
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM writeups WHERE user_id=? AND shift_date=? LIMIT 1",
+            (user_id, today),
+        ).fetchone()
+    if existing:
+        return late_minutes, None
+
+    writeup_id, _ = create_writeup(
+        user_id=user_id,
+        issued_by=1,   # system/admin account as auto-issuer
+        notes=f"Auto-issued: clocked in {late_minutes} minute(s) late.",
+        late_minutes=late_minutes,
+        shift_date=today,
+    )
+    return late_minutes, writeup_id
+
+
+def get_no_shows(check_date: str = None, buffer_minutes: int = 0):
+    """
+    Return shifts where the person never clocked in at all.
+
+    A no-show is determined by the START time: once shift_start + buffer_minutes
+    has passed with no clock-in recorded, it is a no-show. The end time is
+    irrelevant — if someone hasn't shown up by the time their shift starts
+    (plus a small buffer), they are not coming.
+
+    buffer_minutes: short delay after shift START before flagging (default 0).
+    Auto-issue uses the saved noshow_buffer_minutes setting.
+
+    All times are compared as naive local time — no UTC conversion.
+
+    Each result dict:
+        shift           — the shift row dict (includes full_name, username)
+        already_flagged — True if a no-show writeup was already issued
+    """
+    if check_date is None:
+        check_date = date.today().isoformat()
+
+    earliest  = (date.fromisoformat(check_date) - timedelta(days=90)).isoformat()
+    now_local = datetime.now()
+
+    with get_conn() as conn:
+        shifts = conn.execute(
+            """SELECT s.*, u.full_name, u.username
+               FROM shifts s
+               JOIN users u ON u.id = s.user_id
+               WHERE s.day_date >= ? AND s.day_date <= ?
+                 AND s.user_id IS NOT NULL
+                 AND u.active = 1
+               ORDER BY s.day_date DESC, s.start_time""",
+            (earliest, check_date),
+        ).fetchall()
+
+        no_shows = []
+        for s in shifts:
+            try:
+                sh, sm = map(int, s["start_time"].split(":"))
+            except Exception:
+                continue
+
+            shift_day = date.fromisoformat(s["day_date"])
+
+            if shift_day < now_local.date():
+                # //Past day — shift start has definitely passed//
+                pass
+            elif shift_day == now_local.date():
+                # //Today — flag once shift_start + buffer has passed//
+                cutoff = datetime(shift_day.year, shift_day.month, shift_day.day,
+                                  sh, sm) + timedelta(minutes=buffer_minutes)
+                if now_local < cutoff:
+                    continue
+            else:
+                continue  # future date — skip
+
+            # //Did they clock in at any point on the shift date (or next day for overnight)?//
+            next_day = (shift_day + timedelta(days=1)).isoformat()
+            record = conn.execute(
+                """SELECT id FROM time_records
+                   WHERE user_id = ?
+                     AND (date(clock_in) = ? OR date(clock_in) = ?)""",
+                (s["user_id"], s["day_date"], next_day),
+            ).fetchone()
+            if record:
+                continue  # they showed up (late clock-in = lateness writeup, not no-show)
+
+            already = conn.execute(
+                """SELECT id FROM writeups
+                   WHERE user_id = ? AND shift_date = ? AND late_minutes = -1""",
+                (s["user_id"], s["day_date"]),
+            ).fetchone()
+
+            no_shows.append({
+                "shift": dict(s),
+                "already_flagged": already is not None,
+            })
+
+    return no_shows
+
+
+def issue_no_show_writeup(shift_user_id, shift_date, issued_by):
+    """Issue a writeup for a no-show. Uses sentinel late_minutes=-1 to distinguish from lateness."""
+    writeup_id, suspended = create_writeup(
+        user_id=shift_user_id,
+        issued_by=issued_by,
+        notes=f"No-show: did not clock in for shift on {shift_date}.",
+        late_minutes=-1,
+        shift_date=shift_date,
+    )
+    return writeup_id, suspended
+
+
+def auto_issue_noshow_writeups():
+    """
+    Called by the background thread every minute.
+    For each shift whose end time + noshow_buffer_minutes has passed with no clock-in,
+    automatically issues a no-show writeup if one doesn't already exist.
+    Returns list of (full_name, shift_date) for any writeups issued.
+    """
+    settings = get_writeup_settings()
+    buffer   = settings.get("noshow_buffer_minutes", 10)
+    results  = get_no_shows(buffer_minutes=buffer)
+    issued   = []
+    for item in results:
+        if not item["already_flagged"]:
+            s = item["shift"]
+            issue_no_show_writeup(s["user_id"], s["day_date"], issued_by=1)
+            issued.append((s["full_name"], s["day_date"]))
+    return issued
+
+
+#
+# //Trusted Devices (hashed tokens, multi-device, revocable)//
+#
+
+
+
+def _hash_device_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode()).hexdigest()
+
+
+def register_trusted_device(label: str, created_by: int) -> str:
+    """Generate a new device token, store its hash, return the raw token (show once)."""
+    raw = secrets.token_urlsafe(32)
+    h   = _hash_device_token(raw)
+    now = datetime.utcnow().isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO trusted_devices (label, token_hash, created_at, created_by) VALUES (?,?,?,?)",
+            (label, h, now, created_by),
+        )
+        conn.commit()
+    return raw
+
+
+def get_trusted_devices() -> list:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM trusted_devices ORDER BY created_at DESC"
+        ).fetchall()
+
+
+def check_device_token(raw_token: str) -> bool:
+    """Return True and update last_used_at if the token matches any registered device."""
+    if not raw_token:
+        return False
+    h = _hash_device_token(raw_token)
+    now = datetime.utcnow().isoformat()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id FROM trusted_devices WHERE token_hash=?", (h,)
+        ).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE trusted_devices SET last_used_at=? WHERE id=?",
+                (now, row["id"]),
+            )
+            conn.commit()
+            return True
+    return False
+
+
+def revoke_trusted_device(device_id: int) -> bool:
+    with get_conn() as conn:
+        n = conn.execute("DELETE FROM trusted_devices WHERE id=?", (device_id,)).rowcount
+        conn.commit()
+    return n > 0
+
+
+def any_trusted_devices_registered() -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM trusted_devices").fetchone()
+    return (row["n"] if row else 0) > 0
+
+
+#
+# //Leave Requests//
+#
+
+LEAVE_TYPES = ("vacation", "sick", "personal", "training", "unavailable")
+
+
+def create_leave_request(user_id: int, request_type: str, date_from: str,
+                         date_to: str, reason: str = "", link: str = "/time-off") -> int:
+    now = datetime.utcnow().isoformat()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """INSERT INTO leave_requests
+               (user_id, request_type, date_from, date_to, reason, created_at)
+               VALUES (?,?,?,?,?,?)""",
+            (user_id, request_type, date_from, date_to, reason or "", now),
+        )
+        conn.commit()
+        req_id = cur.lastrowid
+    # //Notify managers//
+    with get_conn() as conn:
+        managers = conn.execute(
+            "SELECT id FROM users WHERE role IN ('admin','manager') AND active=1"
+        ).fetchall()
+    user = get_user_by_id(user_id)
+    name = user["full_name"] if user else "A staff member"
+    for m in managers:
+        create_notification(
+            m["id"],
+            f"{name} submitted a {request_type} request ({date_from} – {date_to}).",
+            link=link,
+        )
+    return req_id
+
+
+def get_leave_requests(user_id: int = None, status: str = None) -> list:
+    with get_conn() as conn:
+        q = """SELECT lr.*, u.full_name, u.username,
+                      rv.full_name AS reviewer_name
+               FROM leave_requests lr
+               JOIN users u ON u.id = lr.user_id
+               LEFT JOIN users rv ON rv.id = lr.reviewed_by
+               WHERE 1=1"""
+        params = []
+        if user_id:
+            q += " AND lr.user_id=?"
+            params.append(user_id)
+        if status:
+            q += " AND lr.status=?"
+            params.append(status)
+        q += " ORDER BY lr.created_at DESC"
+        return conn.execute(q, params).fetchall()
+
+
+def review_leave_request(req_id: int, status: str, reviewed_by: int,
+                         admin_notes: str = "", link: str = "/time-off") -> bool:
+    now = datetime.utcnow().isoformat()
+    with get_conn() as conn:
+        req = conn.execute("SELECT * FROM leave_requests WHERE id=?", (req_id,)).fetchone()
+        if not req:
+            return False
+        conn.execute(
+            """UPDATE leave_requests
+               SET status=?, reviewed_by=?, reviewed_at=?, admin_notes=?
+               WHERE id=?""",
+            (status, reviewed_by, now, admin_notes or "", req_id),
+        )
+        conn.commit()
+    verb = "approved" if status == "approved" else "declined"
+    create_notification(
+        req["user_id"],
+        f"Your {req['request_type']} request ({req['date_from']} – {req['date_to']}) was {verb}.",
+        link=link,
+    )
+    return True
+
+
+def count_pending_leave_requests() -> int:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM leave_requests WHERE status='pending'"
+        ).fetchone()
+    return row["n"] if row else 0
+
+
+#
+# //Dashboard widget data//
+#
+
+def get_dashboard_manager_data(today_str: str, week_start: str, week_end: str) -> dict:
+    """
+    Returns all data needed for the manager dashboard widgets in one call.
+    Keys: today_shifts, late_today, noshow_today, hours_this_week,
+          payroll_this_week, pending_swap_count, pending_request_count
+    """
+    # //Today's shifts with basic info//
+    with get_conn() as conn:
+        today_shifts = conn.execute(
+            """SELECT s.*, u.full_name
+               FROM shifts s
+               LEFT JOIN users u ON u.id = s.user_id
+               WHERE s.day_date = ?
+               ORDER BY s.start_time""",
+            (today_str,),
+        ).fetchall()
+
+    # //Clock-in status for today//
+    attendance = get_shift_attendance_status(today_str)
+
+    late_today   = []
+    noshow_today = []
+    for s in today_shifts:
+        att = attendance.get(s["id"])
+        if att in ("late", "late_active"):
+            late_today.append(s)
+        elif att == "noshow":
+            noshow_today.append(s)
+
+    # //This-week totals//
+    records_week = get_time_records(start_date=week_start, end_date=week_end)
+    hours_this_week   = 0.0
+    payroll_this_week = 0.0
+    with get_conn() as conn:
+        rate_rows = conn.execute("SELECT id, hourly_rate FROM users").fetchall()
+    rates = {r["id"]: (r["hourly_rate"] or 0.0) for r in rate_rows}
+    for r in records_week:
+        if r["clock_out"]:
+            h = calc_hours(r)
+            hours_this_week += h
+            uid = r["user_id"]
+            rate = rates.get(uid, 0.0)
+            payroll_this_week += h * rate  # use flat rate for widget (full OT calc in reports)
+
+    pending_swap_count    = len(get_swap_requests(status="pending"))
+    pending_request_count = count_pending_leave_requests()
+
+    return {
+        "today_shifts":        list(today_shifts),
+        "today_attendance":    attendance,
+        "late_today":          late_today,
+        "noshow_today":        noshow_today,
+        "hours_this_week":     round(hours_this_week, 1),
+        "payroll_this_week":   round(payroll_this_week, 2),
+        "pending_swap_count":  pending_swap_count,
+        "pending_request_count": pending_request_count,
+    }

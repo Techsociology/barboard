@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}Time-off Requests{% endblock %}
+{% block page_title %}Time-off Requests{% endblock %}
+
+{% block content %}
+
+<!-- ── Submit new request (all roles) ── -->
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">+ New Request</h2>
+  </div>
+  <div class="panel-body">
+    <form method="post" class="field-row" style="flex-wrap:wrap;gap:0.75rem;align-items:flex-end;">
+      <div class="field-group" style="margin:0;min-width:160px;">
+        <label class="field-label">Type</label>
+        <select name="request_type" class="field-input" required>
+          {% for t in leave_types %}
+          <option value="{{ t }}">{{ t | capitalize }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field-group" style="margin:0;min-width:140px;">
+        <label class="field-label">Start Date</label>
+        <input type="date" name="date_from" class="field-input" id="dateFrom" required>
+      </div>
+      <div class="field-group" style="margin:0;min-width:140px;">
+        <label class="field-label">End Date <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
+        <input type="date" name="date_to" class="field-input" id="dateTo">
+      </div>
+      <div class="field-group field-group--grow" style="margin:0;">
+        <label class="field-label">Note <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
+        <input type="text" name="reason" class="field-input" placeholder="Reason or details…">
+      </div>
+      <button type="submit" class="btn btn-primary" style="margin-bottom:0.1rem;">Submit</button>
+    </form>
+  </div>
+</div>
+
+<!-- ── Pending ── -->
+{% set pending = requests | selectattr('status','equalto','pending') | list %}
+{% if pending %}
+<div class="panel panel--alert">
+  <div class="panel-header">
+    <h2 class="panel-title">⏳ Pending <span class="badge badge--danger" style="margin-left:0.4rem;">{{ pending|length }}</span></h2>
+  </div>
+  <div class="panel-body">
+    <table class="data-table">
+      <thead>
+        <tr>
+          {% if g_user.role in MANAGER_ROLES %}<th>Staff</th>{% endif %}
+          <th>Type</th><th>From</th><th>To</th><th>Note</th>
+          {% if g_user.role in MANAGER_ROLES %}<th>Actions</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+      {% for r in pending %}
+      <tr>
+        {% if g_user.role in MANAGER_ROLES %}
+        <td><strong>{{ r.full_name }}</strong></td>
+        {% endif %}
+        <td><span class="badge">{{ r.request_type | capitalize }}</span></td>
+        <td>{{ r.date_from }}</td>
+        <td>{{ r.date_to if r.date_to != r.date_from else '—' }}</td>
+        <td class="text-muted">{{ r.reason or '—' }}</td>
+        {% if g_user.role in MANAGER_ROLES %}
+        <td class="actions-cell" style="white-space:nowrap;">
+          <form method="post" action="{{ url_for('review_time_off', req_id=r.id) }}" style="display:inline;">
+            <input type="hidden" name="status" value="approved">
+            <button type="submit" class="btn btn-xs btn-primary">Approve</button>
+          </form>
+          <form method="post" action="{{ url_for('review_time_off', req_id=r.id) }}" style="display:inline;"
+                onsubmit="return confirm('Reject this request?')">
+            <input type="hidden" name="status" value="rejected">
+            <button type="submit" class="btn btn-xs btn-danger">Reject</button>
+          </form>
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<!-- ── History ── -->
+{% set history = requests | rejectattr('status','equalto','pending') | list %}
+{% if history %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">📋 History</h2>
+  </div>
+  <div class="panel-body">
+    <table class="data-table">
+      <thead>
+        <tr>
+          {% if g_user.role in MANAGER_ROLES %}<th>Staff</th>{% endif %}
+          <th>Type</th><th>From</th><th>To</th><th>Note</th><th>Status</th><th>Reviewed</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for r in history %}
+      <tr>
+        {% if g_user.role in MANAGER_ROLES %}
+        <td>{{ r.full_name }}</td>
+        {% endif %}
+        <td><span class="badge">{{ r.request_type | capitalize }}</span></td>
+        <td>{{ r.date_from }}</td>
+        <td>{{ r.date_to if r.date_to != r.date_from else '—' }}</td>
+        <td class="text-muted">{{ r.reason or '—' }}</td>
+        <td>
+          <span class="badge badge--{{ 'success' if r.status=='approved' else 'danger' }}">
+            {{ r.status | capitalize }}
+          </span>
+          {% if r.admin_notes %}
+          <br><small class="text-muted">{{ r.admin_notes }}</small>
+          {% endif %}
+        </td>
+        <td class="text-muted">{{ r.reviewed_at[:10] if r.reviewed_at else '—' }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+{% if not requests %}
+<div class="panel">
+  <div class="panel-body">
+    <p class="empty-state"><span class="empty-state-icon">🏖</span>No time-off requests yet.</p>
+  </div>
+</div>
+{% endif %}
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById('dateFrom').addEventListener('change', function () {
+  const to = document.getElementById('dateTo');
+  if (!to.value) to.value = this.value;
+});
+</script>
+{% endblock %}

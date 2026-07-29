@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Login — BarBoard</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>
+  .login-body {
+    min-height: 100vh;
+    background:
+      radial-gradient(ellipse at 20% 50%, rgba(209,137,47,0.18) 0%, transparent 55%),
+      radial-gradient(ellipse at 80% 20%, rgba(209,137,47,0.10) 0%, transparent 45%),
+      radial-gradient(ellipse at 60% 90%, rgba(139,82,18,0.12) 0%, transparent 40%),
+      linear-gradient(160deg, #1f1a12 0%, #1a1611 40%, #120f0a 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+</style>
+</head>
+<body class="login-body">
+
+<div class="login-wrap">
+  <div class="login-card">
+    <div class="login-logo">
+      <div class="login-icon">🍺</div>
+      <h1 class="login-title">BarBoard</h1>
+      <p class="login-sub">Bar Staff Scheduling & Time Clock</p>
+    </div>
+
+    {% if error %}
+    <div class="flash flash-error">
+      <span class="flash-icon">✖</span> {{ error }}
+    </div>
+    {% endif %}
+
+    <form method="post" class="login-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="field-group">
+        <label for="username" class="field-label">Username</label>
+        <input
+          type="text"
+          id="username"
+          name="username"
+          class="field-input"
+          placeholder="Enter username"
+          required
+          autofocus
+          autocomplete="username"
+        >
+      </div>
+      <div class="field-group">
+        <label for="password" class="field-label">Password</label>
+        <input
+          type="password"
+          id="password"
+          name="password"
+          class="field-input"
+          placeholder="Enter password"
+          required
+          autocomplete="current-password"
+        >
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+    </form>
+  </div>
+</div>
+
+</body>
+</html>

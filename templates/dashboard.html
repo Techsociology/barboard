@@ -1,0 +1,380 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block page_title %}Dashboard{% endblock %}
+
+{% block content %}
+<div class="dash-layout">
+
+  <!-- ── Main column ─────────────────────────────── -->
+  <div class="dash-main">
+
+    <!-- ═══ MANAGER WIDGETS ══════════════════════════════════════════ -->
+    {% if g_user.role in MANAGER_ROLES %}
+
+    <!-- Stat strip -->
+    <div class="stats-row">
+      <div class="stat-card">
+        <div class="stat-icon">📅</div>
+        <div class="stat-body">
+          <div class="stat-value stat-value--sm">{{ today }}</div>
+          <div class="stat-label">Today</div>
+        </div>
+      </div>
+
+      <a href="{{ url_for('schedule') }}" class="stat-card stat-card--link">
+        <div class="stat-icon">👥</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ mgr_data.today_shifts | length }}</div>
+          <div class="stat-label">Today's Shifts</div>
+        </div>
+      </a>
+
+      <a href="{{ url_for('no_shows') }}" class="stat-card stat-card--link {% if mgr_data.noshow_today %}stat-card--danger{% endif %}">
+        <div class="stat-icon">⚠</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ mgr_data.noshow_today | length }}</div>
+          <div class="stat-label">No-Shows</div>
+        </div>
+      </a>
+
+      <a href="{{ url_for('timeclock_admin') }}" class="stat-card stat-card--link {% if mgr_data.late_today %}stat-card--alert{% endif %}">
+        <div class="stat-icon">🕐</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ mgr_data.late_today | length }}</div>
+          <div class="stat-label">Late Today</div>
+        </div>
+      </a>
+
+      <a href="{{ url_for('swaps') }}" class="stat-card stat-card--link {% if mgr_data.pending_swap_count > 0 %}stat-card--alert{% endif %}">
+        <div class="stat-icon">🔄</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ mgr_data.pending_swap_count }}</div>
+          <div class="stat-label">Pending Swaps</div>
+        </div>
+      </a>
+
+      <a href="{{ url_for('time_off') }}" class="stat-card stat-card--link {% if mgr_data.pending_request_count > 0 %}stat-card--alert{% endif %}">
+        <div class="stat-icon">📝</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ mgr_data.pending_request_count }}</div>
+          <div class="stat-label">Pending Requests</div>
+        </div>
+      </a>
+
+      <a href="{{ url_for('reports') }}" class="stat-card stat-card--link">
+        <div class="stat-icon">⏱</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ mgr_data.hours_this_week }}h</div>
+          <div class="stat-label">Hours This Week</div>
+        </div>
+      </a>
+
+      <a href="{{ url_for('reports') }}" class="stat-card stat-card--link">
+        <div class="stat-icon">💰</div>
+        <div class="stat-body">
+          <div class="stat-value">${{ "%.0f"|format(mgr_data.payroll_this_week) }}</div>
+          <div class="stat-label">Est. Payroll This Week</div>
+        </div>
+      </a>
+
+      {% if ot_flags %}
+      <a href="{{ url_for('schedule') }}" class="stat-card stat-card--link stat-card--danger">
+        <div class="stat-icon">⏱</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ ot_flags | length }}</div>
+          <div class="stat-label">Overtime This Week</div>
+        </div>
+      </a>
+      {% endif %}
+    </div>
+
+    <!-- Today's Shifts widget -->
+    <div class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">📅 Today's Shifts</h2>
+        <a href="{{ url_for('schedule') }}" class="btn btn-sm btn-ghost">Full Schedule →</a>
+      </div>
+      <div class="panel-body">
+        {% if mgr_data.today_shifts %}
+        <table class="data-table">
+          <thead><tr><th>Time</th><th>Staff</th><th>Role</th><th>Status</th></tr></thead>
+          <tbody>
+            {% for s in mgr_data.today_shifts %}
+            {% set att = mgr_data.today_attendance.get(s.id) %}
+            <tr>
+              <td>{{ s.start_time }}–{{ s.end_time }}</td>
+              <td>{{ s.full_name or '⚠ Unassigned' }}</td>
+              <td>{% if s.role_label %}<span class="badge">{{ s.role_label }}</span>{% else %}—{% endif %}</td>
+              <td>
+                {% if att == 'active' %}<span class="badge badge--active">Clocked In</span>
+                {% elif att == 'worked' %}<span class="badge badge--success">Worked</span>
+                {% elif att == 'late_active' %}<span class="badge badge--warning">Late (In)</span>
+                {% elif att == 'late' %}<span class="badge badge--warning">Late</span>
+                {% elif att == 'noshow' %}<span class="badge badge--danger">No-Show</span>
+                {% else %}<span class="badge badge--inactive">Scheduled</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="empty-state">No shifts scheduled today.</p>
+        {% endif %}
+      </div>
+    </div>
+
+    <!-- Late + No-show alerts -->
+    {% if mgr_data.late_today or mgr_data.noshow_today %}
+    <div class="panel panel--alert">
+      <div class="panel-header">
+        <h2 class="panel-title">⚠ Attendance Alerts</h2>
+        <a href="{{ url_for('no_shows') }}" class="btn btn-sm btn-ghost">No-Show Checker →</a>
+      </div>
+      <div class="panel-body">
+        {% if mgr_data.noshow_today %}
+        <p style="font-weight:600;color:var(--danger);margin-bottom:0.4rem">No-Shows:</p>
+        <ul style="margin:0 0 0.75rem 1.25rem;padding:0">
+          {% for s in mgr_data.noshow_today %}
+          <li>{{ s.full_name or 'Unassigned' }} — {{ s.start_time }}–{{ s.end_time }} ({{ s.role_label or '?' }})</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {% if mgr_data.late_today %}
+        <p style="font-weight:600;color:var(--warning);margin-bottom:0.4rem">Late Clock-Ins:</p>
+        <ul style="margin:0 0 0 1.25rem;padding:0">
+          {% for s in mgr_data.late_today %}
+          <li>{{ s.full_name or 'Unassigned' }} — {{ s.start_time }}–{{ s.end_time }}</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    <!-- Pending Requests -->
+    {% if mgr_data.pending_request_count > 0 %}
+    <div class="panel panel--alert">
+      <div class="panel-header">
+        <h2 class="panel-title">📝 Pending Staff Requests ({{ mgr_data.pending_request_count }})</h2>
+        <a href="{{ url_for('time_off') }}" class="btn btn-sm btn-accent">Review →</a>
+      </div>
+      <div class="panel-body">
+        <p>{{ mgr_data.pending_request_count }} leave/time-off request{{ 's' if mgr_data.pending_request_count != 1 else '' }} waiting for review.</p>
+      </div>
+    </div>
+    {% endif %}
+
+    {% else %}
+    <!-- ═══ STAFF VIEW ════════════════════════════════════════════════ -->
+
+    <!-- Stat strip -->
+    <div class="stats-row">
+      <div class="stat-card">
+        <div class="stat-icon">📅</div>
+        <div class="stat-body">
+          <div class="stat-value stat-value--sm">{{ today }}</div>
+          <div class="stat-label">Today</div>
+        </div>
+      </div>
+
+      {% if open_record %}
+      <div class="stat-card stat-card--active">
+        <div class="stat-icon">⏱</div>
+        <div class="stat-body">
+          <div class="stat-value clocked-in-since" data-since="{{ open_record.clock_in }}">Clocked In</div>
+          <div class="stat-label">Since {{ open_record.clock_in[11:16] }}</div>
+        </div>
+      </div>
+      {% endif %}
+
+      <a href="{{ url_for('schedule') }}" class="stat-card stat-card--link">
+        <div class="stat-icon">📆</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ my_shifts | length }}</div>
+          <div class="stat-label">My Shifts This Week</div>
+        </div>
+      </a>
+
+      {% set my_pending_swaps = my_swaps | selectattr('status', 'equalto', 'pending') | list %}
+      {% if my_pending_swaps %}
+      <a href="{{ url_for('swaps') }}" class="stat-card stat-card--link stat-card--alert">
+        <div class="stat-icon">🔄</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ my_pending_swaps | length }}</div>
+          <div class="stat-label">Pending Swaps</div>
+        </div>
+      </a>
+      {% endif %}
+
+      {% set my_pending_req = my_requests | selectattr('status', 'equalto', 'pending') | list %}
+      {% if my_pending_req %}
+      <a href="{{ url_for('time_off') }}" class="stat-card stat-card--link stat-card--alert">
+        <div class="stat-icon">📝</div>
+        <div class="stat-body">
+          <div class="stat-value">{{ my_pending_req | length }}</div>
+          <div class="stat-label">Pending Request{{ 's' if my_pending_req | length != 1 }}</div>
+        </div>
+      </a>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <!-- Time clock (all roles) -->
+    <div class="panel {% if open_record %}panel--active{% endif %}">
+      <div class="panel-header">
+        <h2 class="panel-title">⏱ Time Clock</h2>
+        <a href="{{ url_for('timeclock') }}" class="btn btn-sm btn-ghost">Full View →</a>
+      </div>
+      <div class="panel-body">
+        {% if open_record %}
+        <div class="clock-status clock-status--in">
+          <span class="clock-dot"></span>
+          Clocked in since <strong>{{ open_record.clock_in[:16] }}</strong>
+        </div>
+        <form method="post" action="{{ url_for('timeclock') }}" class="clock-form">
+          <input type="hidden" name="action" value="clock_out">
+          <div class="field-row">
+            <div class="field-group">
+              <label class="field-label">Break (minutes)</label>
+              <input type="number" name="break_mins" class="field-input" value="0" min="0" max="480">
+            </div>
+            <div class="field-group field-group--grow">
+              <label class="field-label">Notes</label>
+              <input type="text" name="notes" class="field-input" placeholder="Optional…">
+            </div>
+          </div>
+          <button type="submit" class="btn btn-danger">⏹ Clock Out</button>
+        </form>
+        {% else %}
+        <div class="clock-status clock-status--out">
+          <span class="clock-dot clock-dot--out"></span>Not clocked in
+        </div>
+        <form method="post" action="{{ url_for('timeclock') }}">
+          <input type="hidden" name="action" value="clock_in">
+          <button type="submit" class="btn btn-primary">▶ Clock In</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+
+    <!-- Upcoming shifts -->
+    <div class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">📆 Upcoming Shifts</h2>
+        <a href="{{ url_for('schedule') }}" class="btn btn-sm btn-ghost">Full Schedule →</a>
+      </div>
+      <div class="panel-body">
+        {% if upcoming %}
+        <table class="data-table">
+          <thead><tr><th>Date</th><th>Time</th><th>Role</th></tr></thead>
+          <tbody>
+            {% for s in upcoming %}
+            <tr>
+              <td><strong>{{ s.day_date }}</strong></td>
+              <td>{{ s.start_time }} – {{ s.end_time }}</td>
+              <td>{% if s.role_label %}<span class="badge">{{ s.role_label }}</span>{% else %}—{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="empty-state"><span class="empty-state-icon">📆</span>No upcoming shifts scheduled.</p>
+        {% endif %}
+      </div>
+    </div>
+
+    <!-- Staff: my swap requests -->
+    {% if g_user.role == 'staff' and my_swaps %}
+    <div class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">🔄 My Swap Requests</h2>
+        <a href="{{ url_for('new_swap') }}" class="btn btn-sm btn-accent">+ Request</a>
+        <a href="{{ url_for('swaps') }}" class="btn btn-sm btn-ghost">View All →</a>
+      </div>
+      <div class="panel-body">
+        <table class="data-table">
+          <thead><tr><th>Date</th><th>Shift</th><th>With</th><th>Status</th></tr></thead>
+          <tbody>
+            {% for s in my_swaps[:5] %}
+            <tr>
+              <td>{{ s.day_date }}</td>
+              <td>{{ s.start_time }}–{{ s.end_time }}</td>
+              <td>{% if s.requester_id == g_user.id %}→ {{ s.target_name }}{% else %}← {{ s.requester_name }}{% endif %}</td>
+              <td><span class="badge badge--{{ 'pending' if s.status == 'pending' else ('success' if s.status == 'approved' else 'danger') }}">{{ s.status | capitalize }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+
+    <!-- Staff: my requests -->
+    {% if g_user.role == 'staff' %}
+    <div class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">📝 My Requests</h2>
+        <a href="{{ url_for('time_off') }}" class="btn btn-sm btn-accent">+ New Request</a>
+      </div>
+      <div class="panel-body">
+        {% if my_requests %}
+        <table class="data-table">
+          <thead><tr><th>Type</th><th>Dates</th><th>Status</th></tr></thead>
+          <tbody>
+            {% for r in my_requests[:5] %}
+            <tr>
+              <td><span class="badge">{{ r.request_type | capitalize }}</span></td>
+              <td>{{ r.date_from }}{% if r.date_to != r.date_from %} – {{ r.date_to }}{% endif %}</td>
+              <td><span class="badge badge--{{ 'pending' if r.status == 'pending' else ('success' if r.status == 'approved' else 'danger') }}">{{ r.status | capitalize }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="empty-state"><span class="empty-state-icon">📝</span>No requests yet.</p>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+  </div>
+
+  <!-- ── Quick Actions sidebar ────────────────────── -->
+  <div class="dash-sidebar">
+    <p class="quick-actions-label">Quick Actions</p>
+
+    {% if g_user.role == 'admin' %}
+    <a href="{{ url_for('timeclock') }}" class="qa-card"><span class="qa-icon">⏱</span><span class="qa-text">Time Clock</span></a>
+    <a href="{{ url_for('schedule') }}" class="qa-card"><span class="qa-icon">🗓</span><span class="qa-text">Schedule</span></a>
+    <a href="{{ url_for('users') }}" class="qa-card"><span class="qa-icon">👥</span><span class="qa-text">Manage Users</span></a>
+    <a href="{{ url_for('swaps') }}" class="qa-card"><span class="qa-icon">🔄</span><span class="qa-text">Shift Swaps</span></a>
+    <a href="{{ url_for('time_off') }}" class="qa-card"><span class="qa-icon">📝</span><span class="qa-text">Staff Requests</span></a>
+    <a href="{{ url_for('new_tip') }}" class="qa-card"><span class="qa-icon">💰</span><span class="qa-text">Enter Tips</span></a>
+    <a href="{{ url_for('no_shows') }}" class="qa-card"><span class="qa-icon">⚡</span><span class="qa-text">No-Show Check</span></a>
+    <a href="{{ url_for('reports') }}" class="qa-card"><span class="qa-icon">📊</span><span class="qa-text">Reports</span></a>
+
+    {% elif g_user.role == 'manager' %}
+    <a href="{{ url_for('timeclock') }}" class="qa-card"><span class="qa-icon">⏱</span><span class="qa-text">Time Clock</span></a>
+    <a href="{{ url_for('schedule') }}" class="qa-card"><span class="qa-icon">🗓</span><span class="qa-text">Schedule</span></a>
+    <a href="{{ url_for('swaps') }}" class="qa-card"><span class="qa-icon">🔄</span><span class="qa-text">Shift Swaps</span></a>
+    <a href="{{ url_for('time_off') }}" class="qa-card"><span class="qa-icon">📝</span><span class="qa-text">Staff Requests</span></a>
+    <a href="{{ url_for('no_shows') }}" class="qa-card"><span class="qa-icon">⚡</span><span class="qa-text">No-Show Check</span></a>
+    <a href="{{ url_for('reports') }}" class="qa-card"><span class="qa-icon">📊</span><span class="qa-text">Reports</span></a>
+
+    {% else %}
+    <a href="{{ url_for('schedule') }}" class="qa-card"><span class="qa-icon">📅</span><span class="qa-text">View Schedule</span></a>
+    <a href="{{ url_for('timeclock') }}" class="qa-card"><span class="qa-icon">⏱</span><span class="qa-text">Time Clock</span></a>
+    <a href="{{ url_for('time_off') }}" class="qa-card"><span class="qa-icon">📝</span><span class="qa-text">My Requests</span></a>
+    <a href="{{ url_for('new_swap') }}" class="qa-card"><span class="qa-icon">🔄</span><span class="qa-text">Request Swap</span></a>
+    <a href="{{ url_for('availability') }}" class="qa-card"><span class="qa-icon">✋</span><span class="qa-text">Availability</span></a>
+    <a href="{{ url_for('tips') }}" class="qa-card"><span class="qa-icon">💰</span><span class="qa-text">Tip Pool</span></a>
+    {% endif %}
+
+    <a href="http://{{ request.host.split(':')[0] }}:5000" target="_blank" class="qa-card">
+      <span class="qa-icon">🍸</span><span class="qa-text">Bar POS</span>
+    </a>
+  </div>
+
+</div>
+{% endblock %}

@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Tip Detail{% endblock %}
+{% block page_title %}Tip Distribution Detail{% endblock %}
+
+{% block content %}
+<div class="panel panel--narrow">
+  <div class="panel-header">
+    <h2 class="panel-title">💰 Tips — {{ tip.tip_date }}</h2>
+    <div style="display:flex;gap:0.5rem;align-items:center">
+      {% if g_user.role in MANAGER_ROLES %}
+      <a href="{{ url_for('edit_tip', tip_id=tip.id) }}" class="btn btn-sm btn-secondary">✏ Edit</a>
+      {% endif %}
+      <a href="{{ url_for('tips') }}" class="btn btn-sm btn-ghost">← Back</a>
+    </div>
+  </div>
+  <div class="panel-body">
+
+    <div class="info-box" style="margin-bottom:1.5rem">
+      <div class="info-box-row">
+        <span class="info-box-label">Date</span>
+        <span class="info-box-value">{{ tip.tip_date }}</span>
+      </div>
+      <div class="info-box-row">
+        <span class="info-box-label">Total Tips</span>
+        <span class="info-box-value"><strong>${{ "%.2f" | format(tip.total_tips) }}</strong></span>
+      </div>
+      <div class="info-box-row">
+        <span class="info-box-label">Method</span>
+        <span class="info-box-value text-muted">Proportional by hours worked</span>
+      </div>
+      <div class="info-box-row">
+        <span class="info-box-label">Recorded By</span>
+        <span class="info-box-value">{{ tip.creator or '—' }}</span>
+      </div>
+      <div class="info-box-row">
+        <span class="info-box-label">Posted</span>
+        <span class="info-box-value">{{ tip.created_at[:16] }}</span>
+      </div>
+      {% if tip.note %}
+      <div class="info-box-row">
+        <span class="info-box-label">Note</span>
+        <span class="info-box-value">{{ tip.note }}</span>
+      </div>
+      {% endif %}
+    </div>
+
+    <h3 class="sub-title">Distribution</h3>
+    <table class="data-table">
+      <thead>
+        <tr><th>Employee</th><th>Role</th><th>Hours</th><th>Share</th><th>% of Total</th></tr>
+      </thead>
+      <tbody>
+        {% set total_hours = distributions | sum(attribute='hours') %}
+        {% for d in distributions %}
+        <tr>
+          <td><strong>{{ d.full_name }}</strong></td>
+          <td><span class="badge">{{ d.role_snapshot or '—' }}</span></td>
+          <td>{{ "%.1f" | format(d.hours) }}h</td>
+          <td><strong class="accent-text">${{ "%.2f" | format(d.share) }}</strong></td>
+          <td>{{ "%.1f%%" | format(d.hours / total_hours * 100 if total_hours else 0) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th colspan="2">Total</th>
+          <th>{{ "%.1f" | format(total_hours) }}h</th>
+          <th>${{ "%.2f" | format(tip.total_tips) }}</th>
+          <th>100%</th>
+        </tr>
+      </tfoot>
+    </table>
+
+    {# Audit trail #}
+    {% if audit_log %}
+    <h3 class="sub-title" style="margin-top:2rem">🔍 Audit Trail</h3>
+    <table class="data-table">
+      <thead>
+        <tr><th>When</th><th>Action</th><th>By</th><th>Note</th></tr>
+      </thead>
+      <tbody>
+        {% for entry in audit_log %}
+        <tr>
+          <td class="text-muted" style="white-space:nowrap">{{ entry.created_at[:16] }}</td>
+          <td>
+            {% if entry.action == 'created' %}<span class="badge badge--success">created</span>
+            {% elif entry.action == 'edited' %}<span class="badge badge--warning">edited</span>
+            {% else %}<span class="badge badge--danger">deleted</span>{% endif %}
+          </td>
+          <td>{{ entry.actor_name or '—' }}</td>
+          <td class="text-muted">{{ entry.note or '' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+
+  </div>
+</div>
+{% endblock %}

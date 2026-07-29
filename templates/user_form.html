@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit' if user else 'New' }} Staff{% endblock %}
+{% block page_title %}{{ 'Edit' if user else 'New' }} Staff Account{% endblock %}
+
+{% block content %}
+<div class="panel panel--narrow">
+  <div class="panel-header">
+    <h2 class="panel-title">{{ '✏ Edit: ' + user.full_name if user else '+ New Staff Account' }}</h2>
+    <a href="{{ url_for('users') }}" class="btn btn-sm btn-ghost">← Back</a>
+  </div>
+  <div class="panel-body">
+    <form method="post">
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label">Full Name *</label>
+          <input type="text" name="full_name" class="field-input"
+                 value="{{ user.full_name if user else '' }}" required>
+        </div>
+        <div class="field-group">
+          <label class="field-label">Username *</label>
+          <input type="text" name="username" class="field-input"
+                 value="{{ user.username if user else '' }}"
+                 {{ 'readonly' if user else 'required' }}>
+        </div>
+      </div>
+
+      {% if not user %}
+      <div class="field-group">
+        <label class="field-label">Password *</label>
+        <input type="password" name="password" class="field-input" required minlength="6">
+        <small class="field-hint">Minimum 6 characters</small>
+      </div>
+      {% else %}
+      <div class="field-group">
+        <label class="field-label">Reset Password
+          <span style="font-weight:400;color:var(--text-muted);"> — leave blank to keep current</span>
+        </label>
+        <div class="field-row" style="align-items:flex-end;gap:0.5rem;">
+          <input type="password" name="new_password" id="new_password"
+                 class="field-input" minlength="6" placeholder="New password…"
+                 autocomplete="new-password">
+          <button type="button" class="btn btn-sm btn-accent"
+                  onclick="submitResetPassword()">Reset</button>
+        </div>
+        <small class="field-hint">Minimum 6 characters. Staff can also change their own password via My Profile.</small>
+      </div>
+      {% endif %}
+
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label">Role</label>
+          <select name="role" class="field-input" {% if is_last_admin %}disabled title="Cannot change — last admin account"{% endif %}>
+            <option value="staff" {% if user and user.role == 'staff' %}selected{% endif %}>Staff</option>
+            <option value="manager" {% if user and user.role == 'manager' %}selected{% endif %}>Manager</option>
+            <option value="admin" {% if user and user.role == 'admin' %}selected{% endif %}>Admin</option>
+          </select>
+          {% if is_last_admin %}
+          {# Keep the value submitted even though the select is disabled #}
+          <input type="hidden" name="role" value="admin">
+          <p class="field-hint field-hint--warning">
+            ⚠ This is the only active admin. Promote another user to Admin before changing this role.
+          </p>
+          {% endif %}
+        </div>
+        <div class="field-group">
+          <label class="field-label">Clock-In PIN (4 digits, optional)</label>
+          <input type="text" name="pin" class="field-input"
+                 value="{{ user.pin if user else '' }}"
+                 pattern="\d{4}" maxlength="4" placeholder="e.g. 1234">
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label">Email</label>
+          <input type="email" name="email" class="field-input"
+                 value="{{ user.email if user else '' }}">
+        </div>
+        <div class="field-group">
+          <label class="field-label">Phone</label>
+          <input type="tel" name="phone" class="field-input"
+                 value="{{ user.phone if user else '' }}">
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label">Hourly Rate ($) <span style="font-weight:400;color:var(--text-muted);">— optional, used in payroll CSV</span></label>
+        <input type="number" name="hourly_rate" class="field-input"
+               min="0" max="999" step="0.01"
+               value="{{ '%.2f'|format(user.hourly_rate) if user and user.hourly_rate else '' }}"
+               placeholder="0.00">
+      </div>
+
+      {% if user %}
+      <div class="field-group">
+        <label class="checkbox-label">
+          <input type="checkbox" name="active" value="1"
+                 {% if user.active %}checked{% endif %}
+                 {% if is_last_admin %}disabled title="Cannot deactivate — last admin account"{% endif %}>
+          Account Active
+        </label>
+        {% if is_last_admin %}
+        <input type="hidden" name="active" value="1">
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <div class="field-group">
+        <label class="field-label">Certifications</label>
+        <div class="cert-checkboxes">
+          {% for cert in cert_options %}
+          <label class="checkbox-label">
+            <input type="checkbox" name="certs" value="{{ cert }}"
+                   {% if cert in user_certs %}checked{% endif %}>
+            {{ cert }}
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">
+          {{ 'Save Changes' if user else 'Create Account' }}
+        </button>
+        <a href="{{ url_for('users') }}" class="btn btn-ghost">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% if user %}
+<form id="reset-pw-form" method="post"
+      action="{{ url_for('reset_user_password', user_id=user.id) }}"
+      style="display:none;">
+  <input type="hidden" name="new_password" id="reset-pw-value">
+</form>
+<script>
+function submitResetPassword() {
+  const pw = document.getElementById('new_password').value.trim();
+  if (!pw) { alert('Enter a new password first.'); return; }
+  if (pw.length < 6) { alert('Password must be at least 6 characters.'); return; }
+  if (!confirm('Reset password for {{ user.full_name|tojson }}?')) return;
+  document.getElementById('reset-pw-value').value = pw;
+  document.getElementById('reset-pw-form').submit();
+}
+</script>
+{% endif %}
+{% endblock %}

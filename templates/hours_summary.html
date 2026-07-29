@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Hours Summary{% endblock %}
+{% block page_title %}Hours Summary{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">📊 Hours Summary: {{ start_date }} → {{ end_date }}</h2>
+    <div class="panel-actions">
+      <a href="{{ url_for('payroll_csv', start_date=start_date, end_date=end_date) }}" class="btn btn-sm btn-ghost">⬇ Payroll CSV</a>
+      <a href="{{ url_for('reports') }}" class="btn btn-sm btn-ghost">← Reports</a>
+    </div>
+  </div>
+  <div class="panel-body">
+    <div class="info-box info-box--warning" style="margin-bottom:1.25rem;border-left:3px solid var(--warning,#e6a817);background:rgba(230,168,23,0.07);padding:0.85rem 1rem;border-radius:4px">
+      <strong>⚠ Estimates Only — Not a Payroll System</strong><br>
+      <span class="text-muted" style="font-size:0.85rem">
+        Figures shown are <em>estimates</em> based on clocked hours × hourly rate.
+        They do not account for tax withholdings, benefits deductions, jurisdiction-specific
+        overtime rules (e.g. daily OT, 7th-day rules), meal/rest break penalties, or other
+        statutory requirements. <strong>Do not use these numbers to issue actual paychecks
+        without review by a qualified payroll provider or accountant.</strong>
+      </span>
+    </div>
+    {% if summary %}
+    {% set has_rates = summary | selectattr('hourly_rate', 'gt', 0) | list %}
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Employee</th>
+          <th>Total Hours</th>
+          <th>Regular</th>
+          <th>Daily OT</th>
+          <th>Status</th>
+          {% if has_rates %}<th>Regular Pay</th><th>OT Pay (1.5×)</th><th>Total Pay</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in summary %}
+        <tr {% if row.overtime_hours > 0 %}class="row-warning"{% endif %}>
+          <td><strong>{{ row.full_name }}</strong>
+            {% if row.hourly_rate %}<br><span class="text-muted" style="font-size:0.78rem;">${{ "%.2f"|format(row.hourly_rate) }}/hr</span>{% endif %}
+          </td>
+          <td>{{ "%.2f h" | format(row.total_hours) }}</td>
+          <td>{{ "%.2f h" | format(row.regular_hours if row.regular_hours is defined else [row.total_hours, row.total_hours - row.overtime_hours]|max) }}</td>
+          <td>{{ "%.2f h" | format(row.overtime_hours) }}</td>
+          <td>
+            {% if row.overtime_hours > 0 %}
+            <span class="badge badge--danger">⚠ OT</span>
+            {% else %}
+            <span class="badge badge--success">✔</span>
+            {% endif %}
+          </td>
+          {% if has_rates %}
+          <td>{% if row.hourly_rate %}<strong>${{ "%.2f"|format(row.regular_pay) }}</strong>{% else %}—{% endif %}</td>
+          <td>{% if row.hourly_rate and row.overtime_pay > 0 %}<span style="color:var(--danger);">${{ "%.2f"|format(row.overtime_pay) }}</span>{% elif row.hourly_rate %}$0.00{% else %}—{% endif %}</td>
+          <td>{% if row.hourly_rate %}<strong>${{ "%.2f"|format(row.total_pay) }}</strong>{% else %}—{% endif %}</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th>Total</th>
+          <th>{{ "%.2f h" | format(summary | sum(attribute='total_hours')) }}</th>
+          <th>—</th>
+          <th>{{ "%.2f h" | format(summary | sum(attribute='overtime_hours')) }}</th>
+          <th>—</th>
+          {% if has_rates %}
+          <th>—</th>
+          <th>—</th>
+          <th>${{ "%.2f" | format(summary | sum(attribute='total_pay')) }}</th>
+          {% endif %}
+        </tr>
+      </tfoot>
+    </table>
+    {% if has_rates %}
+    <p class="field-hint" style="margin-top:0.75rem;">Daily OT = hours clocked past scheduled shift end time. Records with no linked shift count entirely as OT. Staff without a rate show hours only.</p>
+    {% endif %}
+    {% else %}
+    <p class="empty-state"><span class="empty-state-icon">📊</span>No time records found for this period.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

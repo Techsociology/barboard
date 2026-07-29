@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}My Profile{% endblock %}
+{% block page_title %}My Profile{% endblock %}
+
+{% block content %}
+<div class="two-col-layout">
+  <div class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">👤 Profile</h2>
+    </div>
+    <div class="panel-body">
+      <div class="profile-avatar">{{ g_user.full_name[0].upper() }}</div>
+      <table class="info-table">
+        <tr><th>Full Name</th><td>{{ g_user.full_name }}</td></tr>
+        <tr><th>Username</th><td><code>{{ g_user.username }}</code></td></tr>
+        <tr><th>Role</th><td>
+          <span class="badge badge--{{ 'admin' if g_user.role == 'admin' else ('mgr' if g_user.role == 'manager' else 'staff') }}">
+            {{ g_user.role | capitalize }}
+          </span>
+        </td></tr>
+        <tr><th>Email</th><td>{{ g_user.email or '—' }}</td></tr>
+        <tr><th>Phone</th><td>{{ g_user.phone or '—' }}</td></tr>
+        <tr><th>Member Since</th><td>{{ g_user.created_at[:10] }}</td></tr>
+      </table>
+
+      <h3 class="sub-title" style="margin-top:1.5rem">Certifications</h3>
+      {% if certs %}
+      <div class="cert-list">
+        {% for c in certs %}<span class="cert-tag">{{ c }}</span>{% endfor %}
+      </div>
+      {% else %}
+      <p class="text-muted">No certifications on record.</p>
+      {% endif %}
+
+
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">📊 Fair Scheduling Stats</h2>
+    </div>
+    <div class="panel-body">
+      <div class="fair-stats-grid">
+        <div class="fair-stat-card">
+          <div class="fair-stat-value">{{ my_stats.total_shifts or 0 }}</div>
+          <div class="fair-stat-label">Total Shifts</div>
+        </div>
+        <div class="fair-stat-card">
+          <div class="fair-stat-value">{{ my_stats.friday_nights or 0 }}</div>
+          <div class="fair-stat-label">Friday Nights</div>
+        </div>
+        <div class="fair-stat-card">
+          <div class="fair-stat-value">{{ my_stats.closing or 0 }}</div>
+          <div class="fair-stat-label">Closing Shifts</div>
+        </div>
+        <div class="fair-stat-card">
+          <div class="fair-stat-value">{{ my_stats.weekend or 0 }}</div>
+          <div class="fair-stat-label">Weekend Shifts</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Swap Request History -->
+<div class="panel" style="margin-top:1.5rem">
+  <div class="panel-header">
+    <h2 class="panel-title">🔄 Swap Request History</h2>
+    <a href="{{ url_for('swaps') }}" class="btn btn-sm btn-ghost">View All</a>
+  </div>
+  <div class="panel-body">
+    {% if my_swaps %}
+    <table class="data-table">
+      <thead>
+        <tr><th>Date</th><th>Shift</th><th>With</th><th>Status</th><th>Submitted</th></tr>
+      </thead>
+      <tbody>
+        {% for s in my_swaps %}
+        <tr>
+          <td>{{ s.day_date }}</td>
+          <td>{{ s.start_time }}–{{ s.end_time }}{% if s.role_label %} · {{ s.role_label }}{% endif %}</td>
+          <td>
+            {% if s.requester_id == g_user.id %}→ {{ s.target_name }}
+            {% else %}← {{ s.requester_name }}{% endif %}
+          </td>
+          <td>
+            <span class="badge badge--{{ 'pending' if s.status == 'pending' else ('success' if s.status == 'approved' else 'danger') }}">
+              {{ s.status | capitalize }}
+            </span>
+          </td>
+          <td class="text-muted">{{ s.created_at[:10] }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-state">No swap requests yet.</p>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Writeups History -->
+<div class="panel" style="margin-top:1.5rem">
+  <div class="panel-header">
+    <h2 class="panel-title">📝 Writeup History</h2>
+    <a href="{{ url_for('my_writeups') }}" class="btn btn-sm btn-ghost">View All</a>
+  </div>
+  <div class="panel-body">
+    {% if my_writeups %}
+    <table class="data-table">
+      <thead>
+        <tr><th>Date</th><th>Reason</th><th>Issued By</th></tr>
+      </thead>
+      <tbody>
+        {% for w in my_writeups %}
+        <tr>
+          <td>{{ w.created_at[:10] }}</td>
+          <td>{{ w.notes or '—' }}</td>
+          <td class="text-muted">{{ w.issuer_name }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-state">No writeups on record.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

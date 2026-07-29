@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% block title %}Template Config{% endblock %}
+{% block page_title %}Template Config{% endblock %}
+
+{% block content %}
+
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">🕐 Time Slots ({{ slots | length }})</h2>
+    <a href="{{ url_for('templates') }}" class="btn btn-sm btn-ghost">← Back to Templates</a>
+  </div>
+  <div class="panel-body">
+
+    {% if slots %}
+    <table class="data-table">
+      <thead>
+        <tr><th>Day</th><th>Start</th><th>End</th><th>Role / Position</th><th>Assigned To</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for slot in slots %}
+        <tr>
+          <td>{{ day_names[slot.day_of_week] }}</td>
+          <td>{{ slot.start_time }}</td>
+          <td>{{ slot.end_time }}</td>
+          <td>
+            {% if slot.role_label %}
+            <span class="badge badge--role">{{ slot.role_label }}</span>
+            {% else %}
+            <span class="text-muted">—</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if slot.assigned_name %}
+            <span class="badge badge--staff">{{ slot.assigned_name }}</span>
+            {% else %}
+            <span class="text-muted">Unassigned</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="post" style="display:inline" onsubmit="return confirm('Remove slot?')">
+              <input type="hidden" name="action" value="delete_slot">
+              <input type="hidden" name="slot_id" value="{{ slot.id }}">
+              <button type="submit" class="btn btn-xs btn-danger">✕</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <hr class="divider">
+    {% else %}
+    <p class="empty-state" style="margin-bottom:1.25rem;">No slots yet — add one below to start building the pattern.</p>
+    {% endif %}
+
+    <!-- Add slot form -->
+    <h3 class="sub-title">Add Slot</h3>
+    <form method="post">
+      <input type="hidden" name="action" value="add_slot">
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label">Day</label>
+          <select name="day_of_week" class="field-input">
+            {% for d in day_names %}
+            <option value="{{ loop.index0 }}">{{ d }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label">Start</label>
+          <input type="time" name="start_time" class="field-input" value="18:00">
+        </div>
+        <div class="field-group">
+          <label class="field-label">End</label>
+          <input type="time" name="end_time" class="field-input" value="02:00">
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label">Role / Position</label>
+          <select name="role_label" class="field-input" id="slotRoleSelect">
+            <option value="">— None —</option>
+            {% for rl in role_labels %}
+            <option value="{{ rl }}">{{ rl }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label">Assign To (optional)</label>
+          <select name="user_id" class="field-input" id="slotUserSelect">
+            <option value="">— Unassigned —</option>
+            {% for u in staff %}
+            <option value="{{ u.id }}">{{ u.full_name }}</option>
+            {% endfor %}
+          </select>
+          <small id="slotCertHint" class="field-hint" style="display:none"></small>
+        </div>
+      </div>
+      <button type="submit" class="btn btn-accent">+ Add Slot</button>
+    </form>
+  </div>
+</div>
+
+{% if slots %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">▶ Apply This Template</h2>
+  </div>
+  <div class="panel-body">
+    <div class="settings-info" style="margin-bottom:1.25rem;padding:0.75rem 1rem;background:var(--surface);border-radius:var(--radius);">
+      <strong style="display:block;margin-bottom:0.5rem;font-size:0.85rem;">This template will repeat on:</strong>
+      <ul style="margin:0;padding-left:1.2rem;font-size:0.85rem;color:var(--text-muted);">
+        {% for slot in slots %}
+        <li>
+          Every <strong style="color:var(--text);">{{ day_names[slot.day_of_week] }}</strong>
+          — {{ slot.start_time }}–{{ slot.end_time }}
+          {% if slot.role_label %}
+          <span class="badge badge--role">{{ slot.role_label }}</span>
+          {% endif %}
+          {% if slot.assigned_name %}
+          → <span class="badge badge--staff">{{ slot.assigned_name }}</span>
+          {% else %}
+          → <span class="text-muted">Unassigned</span>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+
+    <form method="post">
+      <input type="hidden" name="action" value="apply">
+      <div class="field-row" style="align-items:flex-end;">
+        <div class="field-group">
+          <label class="field-label">Apply to Month</label>
+          <input type="month" name="month" class="field-input" value="{{ default_month }}" required>
+          <span class="field-hint">Creates a shift on every matching weekday in the chosen month.</span>
+        </div>
+        <div class="field-group field-group--btn">
+          <label class="field-label">&nbsp;</label>
+          <button type="submit" class="btn btn-primary">Generate Shifts</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+const USER_CERTS  = {{ user_certs | tojson }};
+const CERT_ROLES  = ["Bartender","Barback","Server","Manager on Duty","Security","Busser","Host"];
+
+const userSel    = document.getElementById('slotUserSelect');
+const roleSelect = document.getElementById('slotRoleSelect');
+const certHint   = document.getElementById('slotCertHint');
+
+function filterSlotRoles() {
+  const userId = parseInt(userSel.value);
+  const certs  = USER_CERTS[userId] || [];
+
+  roleSelect.querySelectorAll('option').forEach(opt => {
+    if (!opt.value) return;
+    const needsCert = CERT_ROLES.includes(opt.value);
+    const hide      = needsCert && !certs.includes(opt.value) && !!userId;
+    opt.hidden   = hide;
+    opt.disabled = hide;
+  });
+
+  if (roleSelect.selectedOptions[0]?.hidden) roleSelect.value = '';
+
+  if (userId && certs.length === 0) {
+    certHint.textContent = '⚠ No certifications — only Opener / Closer available.';
+    certHint.style.display = 'block';
+  } else if (userId && certs.length > 0) {
+    certHint.textContent = 'Certified: ' + certs.join(', ');
+    certHint.style.display = 'block';
+  } else {
+    certHint.style.display = 'none';
+  }
+}
+
+userSel.addEventListener('change', filterSlotRoles);
+filterSlotRoles();
+</script>
+{% endblock %}

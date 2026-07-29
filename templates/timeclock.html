@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% block title %}Time Clock{% endblock %}
+{% block page_title %}Time Clock{% endblock %}
+
+{% block content %}
+<div class="two-col-layout">
+
+  <!-- Clock In/Out Panel -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">⏱ Clock In / Out</h2>
+    </div>
+    <div class="panel-body clock-big-panel">
+      <div class="clock-display" id="liveClockDisplay">--:--:--</div>
+      <div class="clock-date" id="liveClockDate"></div>
+
+      {% if open_record %}
+      <div class="clock-status clock-status--in">
+        <span class="clock-dot"></span>
+        Clocked in since <strong>{{ open_record.clock_in[:16] }}</strong>
+      </div>
+      <form method="post" class="clock-form">
+        <input type="hidden" name="action" value="clock_out">
+        <div class="field-group">
+          <label class="field-label">Break time taken (minutes)</label>
+          <input type="number" name="break_mins" class="field-input" value="0" min="0" max="480">
+        </div>
+        <div class="field-group">
+          <label class="field-label">Notes (optional)</label>
+          <textarea name="notes" class="field-input" rows="2" placeholder="Anything to note about this shift…"></textarea>
+        </div>
+        <button type="submit" class="btn btn-danger btn-block btn-lg">⏹ Clock Out</button>
+      </form>
+      {% else %}
+      <div class="clock-status clock-status--out">
+        <span class="clock-dot clock-dot--out"></span>
+        You are not currently clocked in.
+      </div>
+      <form method="post">
+        <input type="hidden" name="action" value="clock_in">
+        {% if g_user.pin %}
+        <div class="field-group" style="margin-bottom:1rem;">
+          <label class="field-label">Enter Your PIN</label>
+          <input type="password" name="pin" class="field-input" maxlength="4"
+                 placeholder="••••" autocomplete="off" inputmode="numeric" required>
+        </div>
+        {% endif %}
+        <button type="submit" class="btn btn-primary btn-block btn-lg">▶ Clock In Now</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Recent history -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">📋 My Time Records</h2>
+    </div>
+    <div class="panel-body">
+      <form method="get" class="filter-bar" style="display:flex;gap:0.75rem;align-items:flex-end;flex-wrap:wrap;margin-bottom:1rem;">
+        <div class="field-group" style="margin:0;flex:1;min-width:130px;">
+          <label class="field-label">From</label>
+          <input type="date" name="from" class="field-input" value="{{ filter_start }}">
+        </div>
+        <div class="field-group" style="margin:0;flex:1;min-width:130px;">
+          <label class="field-label">To</label>
+          <input type="date" name="to" class="field-input" value="{{ filter_end }}">
+        </div>
+        <button type="submit" class="btn btn-ghost" style="margin-bottom:0.1rem;">Filter</button>
+      </form>
+
+      {% if records %}
+
+      {# Compute total hours and total OT #}
+      {% set total = namespace(h=0.0, ot=0.0) %}
+      {% for record, hours, punct, cout_punct, daily_ot in records %}
+        {% if hours is not none %}{% set total.h = total.h + hours %}{% endif %}
+        {% set total.ot = total.ot + daily_ot %}
+      {% endfor %}
+
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Clock In</th>
+            <th>In Punct.</th>
+            <th>Clock Out</th>
+            <th>Out Punct.</th>
+            <th>Break</th>
+            <th>Hours</th>
+            <th>Daily OT</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for record, hours, punct, cout_punct, daily_ot in records %}
+          <tr {% if not record.clock_out %}class="row-active"{% endif %}>
+            <td>{{ record.clock_in[:10] }}</td>
+            <td>{{ record.clock_in[11:16] }}</td>
+            <td>
+              {% if punct.label == 'late' %}
+                <span class="badge badge--danger">+{{ punct.delta_minutes }}m late</span>
+              {% elif punct.label == 'early' %}
+                <span class="badge badge--success">{{ punct.delta_minutes|abs }}m early</span>
+              {% elif punct.label == 'on time' %}
+                <span class="badge badge--inactive">On time</span>
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td>{{ record.clock_out[11:16] if record.clock_out else '<span class="badge badge--active">Open</span>' | safe }}</td>
+            <td>
+              {% if cout_punct.label == 'late' %}
+                <span class="badge badge--danger">+{{ cout_punct.delta_minutes }}m late</span>
+              {% elif cout_punct.label == 'early' %}
+                <span class="badge badge--success">{{ cout_punct.delta_minutes|abs }}m early</span>
+              {% elif cout_punct.label == 'on time' %}
+                <span class="badge badge--inactive">On time</span>
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td>{{ record.break_mins }}m</td>
+            <td>{{ "%.2f h" | format(hours) if hours is not none else '—' }}</td>
+            <td>
+              {% if daily_ot > 0 %}
+                <span style="color:var(--warning,#e6a817);font-weight:700;">{{ "%.2f h" | format(daily_ot) }}</span>
+              {% elif record.clock_out %}
+                <span class="text-muted">0.00 h</span>
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td class="text-muted">{{ record.notes or '' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot>
+          <tr class="tr-grand-total">
+            <td colspan="6" style="text-align:right;padding:0.4rem 0.6rem;font-weight:700;">Total hours:</td>
+            <td style="font-weight:700;color:var(--accent);padding:0.4rem 0.6rem;">
+              {{ "%.2f h" | format(total.h) }}
+            </td>
+            <td style="font-weight:700;color:var(--warning,#e6a817);padding:0.4rem 0.6rem;">
+              {% if total.ot > 0 %}OT: {{ "%.2f h" | format(total.ot) }}{% endif %}
+            </td>
+            <td></td>
+          </tr>
+        </tfoot>
+      </table>
+      {% else %}
+      <p class="empty-state">No time records yet. Clock in to get started!</p>
+      {% endif %}
+    </div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function updateClock() {
+  const now = new Date();
+  document.getElementById('liveClockDisplay').textContent =
+    now.toLocaleTimeString('en-US', {hour12: false});
+  document.getElementById('liveClockDate').textContent =
+    now.toLocaleDateString('en-US', {weekday:'long', year:'numeric', month:'long', day:'numeric'});
+}
+updateClock();
+setInterval(updateClock, 1000);
+</script>
+{% endblock %}

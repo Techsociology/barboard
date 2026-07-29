@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Staff Accounts{% endblock %}
+{% block page_title %}Staff Accounts{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">👥 Staff Accounts ({{ users | length }})</h2>
+    <a href="{{ url_for('new_user') }}" class="btn btn-accent">+ New Staff</a>
+  </div>
+  <div class="panel-body">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Username</th>
+          <th>Role</th>
+          <th>Email</th>
+          <th>Phone</th>
+          <th>Certifications</th>
+          <th>Status</th>
+          <th>Writeups</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for u in users %}
+        <tr {% if not u.active %}class="row-inactive"{% endif %}>
+          <td><strong>{{ u.full_name }}</strong></td>
+          <td><code>{{ u.username }}</code></td>
+          <td>
+            <span class="badge badge--{{ 'admin' if u.role == 'admin' else ('mgr' if u.role == 'manager' else 'staff') }}">
+              {{ u.role | capitalize }}
+            </span>
+          </td>
+          <td class="text-muted">{{ u.email or '—' }}</td>
+          <td class="text-muted">{{ u.phone or '—' }}</td>
+          <td>
+            {% for cert in certs_map.get(u.id, []) %}
+            <span class="cert-tag">{{ cert }}</span>
+            {% else %}
+            <span class="text-muted">—</span>
+            {% endfor %}
+          </td>
+          <td>
+            {% if u.active %}
+            <span class="badge badge--success">Active</span>
+            {% else %}
+            <span class="badge badge--inactive">Suspended</span>
+            {% endif %}
+          </td>
+          <td>
+            {% set wc = writeup_counts.get(u.id, 0) %}
+            {% if wc > 0 %}
+            <a href="{{ url_for('writeups') }}?user_id={{ u.id }}" class="badge badge--danger" title="View writeups">{{ wc }}</a>
+            {% else %}
+            <span class="text-muted">—</span>
+            {% endif %}
+          </td>
+          <td class="actions-cell">
+            <a href="{{ url_for('edit_user', user_id=u.id) }}" class="btn btn-xs btn-ghost">Edit</a>
+            {% if u.role != 'admin' %}
+            <a href="{{ url_for('new_writeup') }}?user_id={{ u.id }}" class="btn btn-xs btn-ghost">+ Writeup</a>
+            {% endif %}
+            {% if not u.active %}
+            <form method="post" action="{{ url_for('unlock_user', user_id=u.id) }}" style="display:inline">
+              <button type="submit" class="btn btn-xs btn-accent">🔓 Unlock</button>
+            </form>
+            {% endif %}
+            {% if u.pin %}
+            <form method="post" action="{{ url_for('reset_pin', user_id=u.id) }}" style="display:inline"
+                  onsubmit="return confirm('Clear PIN for {{ u.full_name }}?')">
+              <button type="submit" class="btn btn-xs btn-ghost" title="Clear clock-in PIN">🔒 Reset PIN</button>
+            </form>
+            {% endif %}
+            {% if u.id != g_user.id and u.active %}
+            <form method="post" action="{{ url_for('deactivate_user', user_id=u.id) }}" style="display:inline"
+                  onsubmit="return confirm('Deactivate {{ u.full_name }}? Their shift history will be preserved.')">
+              <button type="submit" class="btn btn-xs btn-ghost" title="Deactivate (soft-delete — preserves history)">Deactivate</button>
+            </form>
+            {% endif %}
+            {% if u.id != g_user.id %}
+            <form method="post" action="{{ url_for('delete_user', user_id=u.id) }}" style="display:inline"
+                  onsubmit="return confirm('PERMANENTLY delete {{ u.full_name }}? All shift history will lose their name. This cannot be undone.')">
+              <button type="submit" class="btn btn-xs btn-danger" title="Hard delete — removes all history association">Perm Delete</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

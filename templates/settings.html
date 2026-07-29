@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block page_title %}Settings{% endblock %}
+
+{% block content %}
+
+<!-- ── Writeup & Suspension ── -->
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">📝 Writeup & Suspension</h2>
+  </div>
+  <div class="panel-body">
+    <form method="post" action="{{ url_for('save_settings') }}" style="display:flex;gap:1rem;align-items:flex-start;flex-wrap:wrap;">
+      <input type="hidden" name="section" value="writeups">
+      <div class="field-group" style="margin:0;min-width:200px;">
+        <label class="field-label">Suspension threshold (writeups)</label>
+        <input type="number" name="suspension_threshold" class="field-input"
+               min="1" max="20" value="{{ settings.suspension_threshold }}">
+        <span class="field-hint">Staff are auto-suspended after this many writeups.</span>
+      </div>
+      <div class="field-group" style="margin:0;min-width:200px;">
+        <label class="field-label">Auto-suspension</label>
+        <label class="checkbox-label" style="margin-top:0.5rem;">
+          <input type="checkbox" name="suspension_enabled" value="1"
+                 {% if settings.suspension_enabled %}checked{% endif %}>
+          Enable auto-suspension
+        </label>
+      </div>
+      <div class="field-group" style="margin:0;min-width:200px;">
+        <label class="field-label">Late clock-in threshold (minutes)</label>
+        <input type="number" name="lateness_minutes" class="field-input"
+               min="0" max="240" value="{{ settings.lateness_minutes }}">
+        <span class="field-hint">Auto-issue writeup when staff clock in this many minutes late. Set 0 to disable.</span>
+      </div>
+      <div class="form-actions" style="align-self:flex-end;margin:0;">
+        <button type="submit" class="btn btn-primary">Save</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ── No-Show Auto-Issue ── -->
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">🚫 No-Show Auto-Issue</h2>
+  </div>
+  <div class="panel-body">
+    <form method="post" action="{{ url_for('save_settings') }}" style="display:flex;gap:1rem;align-items:flex-end;flex-wrap:wrap;">
+      <input type="hidden" name="section" value="noshow">
+      <div class="field-group" style="margin:0;min-width:260px;">
+        <label class="field-label">Delay after shift start (minutes)</label>
+        <input type="number" name="noshow_buffer_minutes" class="field-input"
+               min="0" max="120" value="{{ settings.noshow_buffer_minutes }}">
+        <span class="field-hint">No-show writeup auto-issues this many minutes after the shift start time if no clock-in was recorded.</span>
+      </div>
+      <button type="submit" class="btn btn-primary" style="margin-bottom:1.6rem;">Save</button>
+    </form>
+  </div>
+</div>
+
+<!-- ── Trusted Devices ── -->
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">🔒 Trusted Devices</h2>
+  </div>
+  <div class="panel-body">
+    <p class="text-muted" style="margin-bottom:1.25rem;">
+      When at least one device is registered, only browsers holding a valid token cookie
+      can clock in. Each token is stored as a one-way SHA-256 hash — even if the database
+      is compromised, raw tokens cannot be recovered. No devices registered = all devices
+      can clock in.
+    </p>
+
+    <!-- Register -->
+    <h3 class="sub-title">Register a Device</h3>
+    <p class="text-muted" style="margin-bottom:0.6rem;">
+      Open BarBoard on the device you want to trust (e.g. the bar terminal), then submit
+      the form below. The token cookie is set in that browser automatically.
+    </p>
+    <form method="post" action="{{ url_for('register_device') }}"
+          style="display:flex;gap:0.5rem;align-items:flex-end;flex-wrap:wrap;margin-bottom:1.5rem;">
+      <div class="field-group" style="margin:0;flex:1;min-width:200px;">
+        <label class="field-label">Device Label</label>
+        <input type="text" name="label" class="field-input"
+               placeholder="e.g. Bar Terminal, Manager Tablet" required>
+      </div>
+      <button type="submit" class="btn btn-primary">Register This Device</button>
+    </form>
+
+    <!-- Device list -->
+    {% if devices %}
+    <h3 class="sub-title">Registered Devices ({{ devices | length }})</h3>
+    <table class="data-table">
+      <thead>
+        <tr><th>Label</th><th>Registered</th><th>Last Used</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for d in devices %}
+        <tr>
+          <td><strong>{{ d.label }}</strong></td>
+          <td class="text-muted">{{ d.created_at[:10] }}</td>
+          <td class="text-muted">{{ d.last_used_at[:10] if d.last_used_at else '—' }}</td>
+          <td>
+            <form method="post" action="{{ url_for('revoke_device', device_id=d.id) }}"
+                  onsubmit="return confirm('Revoke this device? It will no longer be able to clock in.')">
+              <button type="submit" class="btn btn-xs btn-danger">Revoke</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-state" style="margin-top:0.5rem;">No trusted devices registered — all devices can clock in.</p>
+    {% endif %}
+  </div>
+</div>
+
+{% endblock %}

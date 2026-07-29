@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{% block title %}BarBoard{% endblock %} — BarBoard</title>
+  <!-- //Fonts loaded from static/fonts — no CDN required// -->
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<meta name="csrf-token" content="{{ csrf_token() }}">
+</head>
+<body>
+
+{% if g_user %}
+<!-- Sidebar Nav -->
+<nav class="sidebar" id="sidebar">
+  <div class="sidebar-header">
+    <div class="logo-mark">🍺</div>
+    <div class="logo-text">
+      <span class="logo-name">BarBoard</span>
+      <span class="logo-sub">Staff Scheduler</span>
+    </div>
+  </div>
+
+  <div class="nav-section-label">Main</div>
+  <a href="{{ url_for('dashboard') }}" class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}">
+    <span class="nav-icon">⌂</span> Dashboard
+  </a>
+  <a href="{{ url_for('timeclock') }}" class="nav-link {% if request.endpoint in ('timeclock',) %}active{% endif %}">
+    <span class="nav-icon">⏱</span> Time Clock
+  </a>
+  <a href="{{ url_for('schedule') }}" class="nav-link {% if request.endpoint in ('schedule','add_shift','edit_shift') %}active{% endif %}">
+    <span class="nav-icon">📅</span> Schedule
+  </a>
+  <a href="{{ url_for('availability') }}" class="nav-link {% if request.endpoint == 'availability' %}active{% endif %}">
+    <span class="nav-icon">✋</span> Availability
+  </a>
+  <a href="{{ url_for('swaps') }}" class="nav-link {% if request.endpoint in ('swaps','new_swap') %}active{% endif %}">
+    <span class="nav-icon">🔄</span> Shift Swaps
+  </a>
+  <a href="{{ url_for('time_off') }}" class="nav-link {% if request.endpoint in ('time_off',) %}active{% endif %}">
+    <span class="nav-icon">🏖</span> Time-off Requests
+  </a>
+  <a href="{{ url_for('notifications') }}" class="nav-link {% if request.endpoint == 'notifications' %}active{% endif %}">
+    <span class="nav-icon">🔔</span> Notifications
+    {% if unread_notifications > 0 %}
+    <span class="notif-badge">{{ unread_notifications }}</span>
+    {% endif %}
+  </a>
+  <a href="{{ url_for('my_writeups') }}" class="nav-link {% if request.endpoint == 'my_writeups' %}active{% endif %}">
+    <span class="nav-icon">📝</span> My Writeups
+  </a>
+  <a href="{{ url_for('tips') }}" class="nav-link {% if request.endpoint in ('tips','tip_detail','new_tip') %}active{% endif %}">
+    <span class="nav-icon">💰</span> Tip Pool
+  </a>
+
+  {% if g_user.role in MANAGER_ROLES %}
+  <div class="nav-section-label">Management</div>
+  <a href="{{ url_for('timeclock_admin') }}" class="nav-link {% if request.endpoint == 'timeclock_admin' %}active{% endif %}">
+    <span class="nav-icon">🕐</span> Time Records
+  </a>
+  <a href="{{ url_for('templates') }}" class="nav-link {% if request.endpoint in ('templates','new_template','edit_template') %}active{% endif %}">
+    <span class="nav-icon">📋</span> Templates
+  </a>
+  <a href="{{ url_for('reports') }}" class="nav-link {% if request.endpoint in ('reports','hours_summary') %}active{% endif %}">
+    <span class="nav-icon">📊</span> Reports
+  </a>
+  <a href="{{ url_for('writeups') }}" class="nav-link {% if request.endpoint in ('writeups','new_writeup') %}active{% endif %}">
+    <span class="nav-icon">📝</span> Writeups
+  </a>
+  <a href="{{ url_for('no_shows') }}" class="nav-link {% if request.endpoint == 'no_shows' %}active{% endif %}">
+    <span class="nav-icon">🚫</span> No-Shows
+  </a>
+  <a href="{{ url_for('time_off') }}" class="nav-link {% if request.endpoint == 'time_off' %}active{% endif %}">
+    <span class="nav-icon">🏖</span> Time-off Review
+  </a>
+  {% endif %}
+
+  {% if g_user.role == 'admin' %}
+  <div class="nav-section-label">Admin</div>
+  <a href="{{ url_for('users') }}" class="nav-link {% if request.endpoint in ('users','new_user','edit_user') %}active{% endif %}">
+    <span class="nav-icon">👥</span> Staff Accounts
+  </a>
+  <a href="{{ url_for('settings') }}" class="nav-link {% if request.endpoint in ('settings','devices') %}active{% endif %}">
+    <span class="nav-icon">⚙</span> Settings
+  </a>
+  {% endif %}
+
+  <div class="sidebar-spacer"></div>
+
+  <div class="sidebar-footer">
+    <button class="user-chip" id="accountMenuBtn" type="button" aria-haspopup="true" aria-expanded="false">
+      <span class="user-chip-avatar">{{ g_user.full_name[0].upper() }}</span>
+      <div class="user-chip-info">
+        <span class="user-chip-name">{{ g_user.full_name }}</span>
+        <span class="user-chip-role">{{ g_user.role | capitalize }}</span>
+      </div>
+      <span class="user-chip-caret">▾</span>
+    </button>
+
+    <div class="account-menu" id="accountMenu">
+      <a href="{{ url_for('profile') }}" class="account-menu-item {% if request.endpoint == 'profile' %}active{% endif %}">
+        <span class="nav-icon">👤</span> My Profile
+      </a>
+      <a href="{{ url_for('change_password') }}" class="account-menu-item {% if request.endpoint == 'change_password' %}active{% endif %}">
+        <span class="nav-icon">🔑</span> Password
+      </a>
+      <a href="{{ url_for('logout') }}" class="account-menu-item account-menu-item--danger">
+        <span class="nav-icon">⏏</span> Log Out
+      </a>
+    </div>
+  </div>
+</nav>
+
+<!-- Mobile nav toggle -->
+<button class="nav-toggle" id="navToggle" aria-label="Toggle menu">☰</button>
+
+<div class="page-wrapper">
+{% endif %}
+
+<main class="main-content {% if not g_user %}full-width{% endif %}">
+
+  {% if g_user %}
+  <header class="page-header">
+    <div class="page-header-left">
+      <h1 class="page-title">{% block page_title %}Dashboard{% endblock %}</h1>
+    </div>
+    <div class="page-header-right">
+      {% if unread_notifications > 0 %}
+      <a href="{{ url_for('notifications') }}" class="header-notif-bell" title="{{ unread_notifications }} unread notification{{ 's' if unread_notifications != 1 else '' }}">
+        🔔 <span class="notif-badge">{{ unread_notifications }}</span>
+      </a>
+      {% endif %}
+      <span class="header-date">{{ today }}</span>
+    </div>
+  </header>
+  {% endif %}
+
+  <!-- Flash messages -->
+  {% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}
+  <div class="flash-container">
+    {% for category, message in messages %}
+    <div class="flash flash-{{ category }}">
+      <span class="flash-icon">
+        {% if category == 'success' %}✔{% elif category == 'error' %}✖{% elif category == 'warning' %}⚠{% else %}ℹ{% endif %}
+      </span>
+      {{ message }}
+      <button class="flash-close" onclick="this.parentElement.remove()">×</button>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% endwith %}
+
+  {% block content %}{% endblock %}
+</main>
+{% if g_user %}
+</div><!-- .page-wrapper -->
+{% endif %}
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+<script>
+/* Auto-inject CSRF token into every POST form that doesn't already have one.
+   Runs at DOMContentLoaded so dynamically-rendered forms are also covered. */
+document.addEventListener('DOMContentLoaded', function () {
+  var meta = document.querySelector('meta[name="csrf-token"]');
+  if (!meta) return;
+  var token = meta.content;
+  document.querySelectorAll('form[method="post"], form[method="POST"]').forEach(function (form) {
+    if (!form.querySelector('input[name="csrf_token"]')) {
+      var inp = document.createElement('input');
+      inp.type  = 'hidden';
+      inp.name  = 'csrf_token';
+      inp.value = token;
+      form.appendChild(inp);
+    }
+  });
+});
+</script>
+<script>
+(function () {
+  var btn  = document.getElementById('accountMenuBtn');
+  var menu = document.getElementById('accountMenu');
+  if (!btn || !menu) return;
+
+  function closeMenu() {
+    menu.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+  function toggleMenu(e) {
+    e.stopPropagation();
+    var isOpen = menu.classList.toggle('open');
+    btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+  btn.addEventListener('click', toggleMenu);
+  document.addEventListener('click', function (e) {
+    if (!menu.contains(e.target) && e.target !== btn) closeMenu();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeMenu();
+  });
+})();
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

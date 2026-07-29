@@ -1,0 +1,11 @@
+# //Core web framework//
+Flask==3.0.3
+Werkzeug==3.0.3
+
+# //Security & middleware//
+Flask-WTF==1.2.1
+flask-talisman>=1.1.0
+flask-limiter>=3.5.0
+
+# //Production WSGI server//
+waitress==3.0.0

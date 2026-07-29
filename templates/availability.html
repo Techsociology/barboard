@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}My Availability{% endblock %}
+{% block page_title %}My Availability{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">✋ Set Your Availability</h2>
+  </div>
+  <div class="panel-body">
+    <p class="text-muted" style="margin-bottom:1.5rem">
+      Let managers know when you're available to work, your preferred hours, and any days you cannot work.
+      This information appears as hints in the schedule builder.
+    </p>
+
+    <form method="post">
+      <div class="avail-week-grid">
+        {% for i in range(7) %}
+        {% set av = avail_map.get(i, {}) %}
+        <div class="avail-day-card">
+          <div class="avail-day-header">
+            <label class="avail-day-toggle">
+              <input type="checkbox" name="avail_{{ i }}" value="1"
+                     {% if av.get('available', 1) %}checked{% endif %}
+                     class="avail-checkbox">
+              <span class="avail-day-name">{{ day_names[i] }}</span>
+            </label>
+          </div>
+          <div class="avail-day-body">
+            <div class="field-row">
+              <div class="field-group">
+                <label class="field-label-sm">Preferred Start</label>
+                <input type="time" name="pstart_{{ i }}" class="field-input field-input--sm"
+                       value="{{ av.get('preferred_start', '') }}">
+              </div>
+              <div class="field-group">
+                <label class="field-label-sm">Preferred End</label>
+                <input type="time" name="pend_{{ i }}" class="field-input field-input--sm"
+                       value="{{ av.get('preferred_end', '') }}">
+              </div>
+            </div>
+            <div class="field-group">
+              <label class="field-label-sm">Note</label>
+              <input type="text" name="note_{{ i }}" class="field-input field-input--sm"
+                     placeholder="e.g. No before 6pm" value="{{ av.get('note', '') }}">
+            </div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="form-actions" style="margin-top:2rem">
+        <button type="submit" class="btn btn-primary">Save Availability</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

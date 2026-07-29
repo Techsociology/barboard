@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% block title %}Shift Swaps{% endblock %}
+{% block page_title %}Shift Swaps{% endblock %}
+
+{% block content %}
+<div class="panel-actions" style="margin-bottom:1rem">
+  <a href="{{ url_for('new_swap') }}" class="btn btn-accent">+ Request Swap</a>
+</div>
+
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">🔄 Swap Requests</h2>
+  </div>
+  <div class="panel-body">
+    {% if swaps %}
+
+    {# ── Categorise ── #}
+    {% set awaiting_me   = [] %}  {# I am target, no response yet #}
+    {% set awaiting_them = [] %}  {# I am requester, target hasn't responded #}
+    {% set awaiting_admin = [] %} {# target accepted, admin hasn't decided #}
+    {% set done = [] %}
+
+    {% for s in swaps %}
+      {% if s.status == 'pending' and s.target_status is none %}
+        {% if s.target_id == g_user.id %}
+          {% set _ = awaiting_me.append(s) %}
+        {% else %}
+          {% set _ = awaiting_them.append(s) %}
+        {% endif %}
+      {% elif s.status == 'pending' and s.target_status == 'accepted' %}
+        {% set _ = awaiting_admin.append(s) %}
+      {% else %}
+        {% set _ = done.append(s) %}
+      {% endif %}
+    {% endfor %}
+
+    {# ── 1. Action needed from ME ── #}
+    {% if awaiting_me %}
+    <h3 class="sub-title">🔔 Awaiting Your Response ({{ awaiting_me|length }})</h3>
+    <table class="data-table">
+      <thead>
+        <tr><th>From</th><th>Shift</th><th>Reason</th><th>Submitted</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for s in awaiting_me %}
+        <tr>
+          <td><strong>{{ s.requester_name }}</strong></td>
+          <td>{{ s.day_date }} {{ s.start_time }}–{{ s.end_time }}<br><small>{{ s.role_label or '' }}</small></td>
+          <td class="text-muted">{{ s.reason or '—' }}</td>
+          <td class="text-muted">{{ s.created_at[:10] }}</td>
+          <td class="actions-cell">
+            <form method="post" action="{{ url_for('target_respond_swap', swap_id=s.id) }}" style="display:inline">
+              <input type="hidden" name="response" value="accept">
+              <button type="submit" class="btn btn-xs btn-primary">✔ Accept</button>
+            </form>
+            <form method="post" action="{{ url_for('target_respond_swap', swap_id=s.id) }}" style="display:inline">
+              <input type="hidden" name="response" value="decline">
+              <button type="submit" class="btn btn-xs btn-danger">✕ Decline</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+
+    {# ── 2. Waiting for the other person ── #}
+    {% if awaiting_them %}
+    <h3 class="sub-title" style="margin-top:2rem">⏳ Waiting for Colleague ({{ awaiting_them|length }})</h3>
+    <table class="data-table">
+      <thead>
+        <tr><th>To</th><th>Shift</th><th>Reason</th><th>Submitted</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        {% for s in awaiting_them %}
+        <tr>
+          <td>{{ s.target_name }}</td>
+          <td>{{ s.day_date }} {{ s.start_time }}–{{ s.end_time }}</td>
+          <td class="text-muted">{{ s.reason or '—' }}</td>
+          <td class="text-muted">{{ s.created_at[:10] }}</td>
+          <td><span class="badge badge--pending">Awaiting {{ s.target_name.split()[0] }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+
+    {# ── 3. Awaiting Admin (target accepted) ── #}
+    {% if awaiting_admin %}
+    <h3 class="sub-title" style="margin-top:2rem">
+      🛡 Awaiting Admin Approval ({{ awaiting_admin|length }})
+    </h3>
+    <table class="data-table">
+      <thead>
+        <tr><th>From</th><th>To</th><th>Shift</th><th>Reason</th><th>Submitted</th>
+          {% if g_user.role in MANAGER_ROLES %}<th>Actions</th>{% else %}<th>Status</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in awaiting_admin %}
+        <tr>
+          <td><strong>{{ s.requester_name }}</strong></td>
+          <td>{{ s.target_name }}</td>
+          <td>{{ s.day_date }} {{ s.start_time }}–{{ s.end_time }}<br><small>{{ s.role_label or '' }}</small></td>
+          <td class="text-muted">{{ s.reason or '—' }}</td>
+          <td class="text-muted">{{ s.created_at[:10] }}</td>
+          <td class="actions-cell">
+            {% if g_user.role in MANAGER_ROLES %}
+            <form method="post" action="{{ url_for('review_swap', swap_id=s.id) }}" style="display:inline">
+              <input type="hidden" name="status" value="approved">
+              <button type="submit" class="btn btn-xs btn-primary">✔ Approve</button>
+            </form>
+            <form method="post" action="{{ url_for('review_swap', swap_id=s.id) }}" style="display:inline">
+              <input type="hidden" name="status" value="rejected">
+              <button type="submit" class="btn btn-xs btn-danger">✕ Reject</button>
+            </form>
+            {% else %}
+            <span class="badge badge--pending">Pending Admin</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+
+    {# ── 4. History ── #}
+    {% if done %}
+    <h3 class="sub-title" style="margin-top:2rem">History ({{ done|length }})</h3>
+    <table class="data-table">
+      <thead>
+        <tr><th>From</th><th>To</th><th>Shift</th><th>Status</th><th>Reviewed By</th><th>Date</th></tr>
+      </thead>
+      <tbody>
+        {% for s in done %}
+        <tr>
+          <td>{{ s.requester_name }}</td>
+          <td>{{ s.target_name }}</td>
+          <td>{{ s.day_date }} {{ s.start_time }}–{{ s.end_time }}</td>
+          <td>
+            {% if s.target_status == 'rejected' %}
+              <span class="badge badge--danger">Declined by {{ s.target_name.split()[0] }}</span>
+            {% elif s.status == 'approved' %}
+              <span class="badge badge--success">Approved</span>
+            {% else %}
+              <span class="badge badge--danger">Rejected</span>
+            {% endif %}
+          </td>
+          <td class="text-muted">{{ s.reviewer_name or '—' }}</td>
+          <td class="text-muted">{{ s.reviewed_at[:10] if s.reviewed_at else s.created_at[:10] }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+
+    {% if not awaiting_me and not awaiting_them and not awaiting_admin and not done %}
+    <p class="empty-state">No swap requests yet.</p>
+    {% endif %}
+
+    {% else %}
+    <p class="empty-state">No swap requests yet.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

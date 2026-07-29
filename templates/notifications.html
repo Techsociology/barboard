@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Notifications{% endblock %}
+{% block page_title %}Notifications{% endblock %}
+
+{% block content %}
+<div class="panel panel--narrow">
+  <div class="panel-header">
+    <h2 class="panel-title">🔔 Notifications</h2>
+  </div>
+  <div class="panel-body">
+    {% if notifications %}
+    <div class="notif-list">
+      {% for n in notifications %}
+      <div class="notif-item {% if not n.read %}notif-item--unread{% endif %}">
+        <span class="notif-item__icon">{% if not n.read %}🔵{% else %}⚪{% endif %}</span>
+        <div class="notif-item__body">
+          <div class="notif-item__msg">
+            {% if n.link %}
+            <a href="{{ n.link }}">{{ n.message }}</a>
+            {% else %}
+            {{ n.message }}
+            {% endif %}
+          </div>
+          <div class="notif-item__time">{{ n.created_at[:16].replace("T", " at ") }}</div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="empty-state">You have no notifications.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

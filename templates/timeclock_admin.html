@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}Time Records{% endblock %}
+{% block page_title %}Time Records{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">🕐 Filter Records</h2>
+  </div>
+  <div class="panel-body">
+    <form method="get" class="filter-form">
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label">Employee</label>
+          <select name="user_id" class="field-input">
+            <option value="">All Staff</option>
+            {% for u in users %}
+            <option value="{{ u.id }}" {% if sel_user == u.id %}selected{% endif %}>
+              {{ u.full_name }}{% if u.id in clocked_in %} ●{% endif %}
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label">From</label>
+          <input type="date" name="start_date" class="field-input" value="{{ start_date }}">
+        </div>
+        <div class="field-group">
+          <label class="field-label">To</label>
+          <input type="date" name="end_date" class="field-input" value="{{ end_date }}">
+        </div>
+        <div class="field-group field-group--btn">
+          <label class="field-label">&nbsp;</label>
+          <button type="submit" class="btn btn-primary">Filter</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">📋 Time Records ({{ records | length }})</h2>
+    <div class="panel-actions">
+      <a href="{{ url_for('timeclock_csv', start_date=start_date, end_date=end_date) }}" class="btn btn-sm btn-ghost">⬇ Export CSV</a>
+    </div>
+  </div>
+  <div class="panel-body">
+    {% if records %}
+
+    {# Group records by employee for per-person totals #}
+    {% set ns = namespace(cur_name='', cur_total=0.0) %}
+
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Employee</th>
+          <th>Date</th>
+          <th>Clock In</th>
+          <th>In Punctuality</th>
+          <th>Clock Out</th>
+          <th>Out Punctuality</th>
+          <th>Break</th>
+          <th>Hours</th>
+          <th>Daily OT</th>
+          <th>Notes</th>
+          <th>Edited By</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {# Sort records into groups per employee for subtotal rows #}
+        {% set grouped = {} %}
+        {% for record, hours, punct, cout_punct, daily_ot in records %}
+          {% set name = record.full_name %}
+          {% if name not in grouped %}{% set _ = grouped.update({name: []}) %}{% endif %}
+          {% set _ = grouped[name].append((record, hours, punct, cout_punct, daily_ot)) %}
+        {% endfor %}
+
+        {% for emp_name, emp_records in grouped.items() %}
+          {# Employee header row #}
+          <tr class="tr-group-header">
+            <td colspan="12" style="padding:0.35rem 0.6rem;font-weight:700;color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface));">
+              {{ emp_name }}
+            </td>
+          </tr>
+          {% set emp_total = namespace(h=0.0, ot=0.0) %}
+          {% for record, hours, punct, cout_punct, daily_ot in emp_records %}
+          {% if hours is not none %}{% set emp_total.h = emp_total.h + hours %}{% endif %}
+          {% set emp_total.ot = emp_total.ot + daily_ot %}
+          <tr {% if not record.clock_out %}class="row-active"{% endif %}>
+            <td class="text-muted">{{ record.id }}</td>
+            <td>{{ record.full_name }}</td>
+            <td>{{ record.clock_in[:10] }}</td>
+            <td>{{ record.clock_in[11:16] }}</td>
+            <td>
+              {% if punct.label == 'late' %}
+                <span class="badge badge--danger">+{{ punct.delta_minutes }}m late</span>
+              {% elif punct.label == 'early' %}
+                <span class="badge badge--success">{{ punct.delta_minutes|abs }}m early</span>
+              {% elif punct.label == 'on time' %}
+                <span class="badge badge--inactive">On time</span>
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td>{{ record.clock_out[11:16] if record.clock_out else '<span class="badge badge--active">Open</span>' | safe }}</td>
+            <td>
+              {% if cout_punct.label == 'late' %}
+                <span class="badge badge--danger">+{{ cout_punct.delta_minutes }}m late</span>
+              {% elif cout_punct.label == 'early' %}
+                <span class="badge badge--success">{{ cout_punct.delta_minutes|abs }}m early</span>
+              {% elif cout_punct.label == 'on time' %}
+                <span class="badge badge--inactive">On time</span>
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td>{{ record.break_mins }}m</td>
+            <td>{{ "%.2f h" | format(hours) if hours is not none else '—' }}</td>
+            <td>
+              {% if daily_ot > 0 %}
+                <span style="color:var(--warning,#e6a817);font-weight:700;">{{ "%.2f h" | format(daily_ot) }}</span>
+              {% elif record.clock_out %}
+                <span class="text-muted">0.00 h</span>
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td class="text-muted">{{ record.notes or '' }}</td>
+            <td class="text-muted">{{ record.editor_name or '—' }}</td>
+            <td class="actions-cell">
+              <a href="{{ url_for('edit_time_record', record_id=record.id) }}" class="btn btn-xs btn-ghost">Edit</a>
+              {% if g_user.role == 'admin' %}
+              <form method="post" action="{{ url_for('delete_time_record', record_id=record.id) }}" style="display:inline" onsubmit="return confirm('Delete this record?')">
+                <button type="submit" class="btn btn-xs btn-danger">Del</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+
+          {# Per-employee total row #}
+          <tr class="tr-subtotal">
+            <td colspan="8" style="text-align:right;padding:0.35rem 0.6rem;font-weight:600;color:var(--text-2);">
+              {{ emp_name }} total:
+            </td>
+            <td style="font-weight:700;color:var(--accent);padding:0.35rem 0.6rem;">
+              {{ "%.2f h" | format(emp_total.h) }}
+            </td>
+            <td style="font-weight:700;color:var(--warning,#e6a817);padding:0.35rem 0.6rem;">
+              {% if emp_total.ot > 0 %}OT: {{ "%.2f h" | format(emp_total.ot) }}{% endif %}
+            </td>
+            <td colspan="2"></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+
+      {# Grand total #}
+      {% set grand = namespace(h=0.0, ot=0.0) %}
+      {% for record, hours, punct, cout_punct, daily_ot in records %}
+        {% if hours is not none %}{% set grand.h = grand.h + hours %}{% endif %}
+        {% set grand.ot = grand.ot + daily_ot %}
+      {% endfor %}
+      <tfoot>
+        <tr class="tr-grand-total">
+          <td colspan="8" style="text-align:right;padding:0.4rem 0.6rem;font-weight:700;">Grand Total:</td>
+          <td style="font-weight:700;color:var(--accent);padding:0.4rem 0.6rem;">{{ "%.2f h" | format(grand.h) }}</td>
+          <td style="font-weight:700;color:var(--warning,#e6a817);padding:0.4rem 0.6rem;">{% if grand.ot > 0 %}OT: {{ "%.2f h" | format(grand.ot) }}{% endif %}</td>
+          <td colspan="2"></td>
+        </tr>
+      </tfoot>
+    </table>
+    {% else %}
+    <p class="empty-state">No records found for the selected filters.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

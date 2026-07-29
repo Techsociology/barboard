@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>BarBoard Schedule — {{ month_name }} {{ year }}</title>
+  <style>
+    @page {
+      size: A4 landscape;
+      margin: 12mm;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, Segoe UI, Helvetica, Arial, sans-serif;
+      margin: 0;
+      padding: 20px;
+      color: #1a1108;
+      background: #fff;
+    }
+    .print-header {
+      text-align: center;
+      margin-bottom: 16px;
+    }
+    .print-header h1 {
+      margin: 0 0 4px;
+      font-size: 20px;
+      letter-spacing: 0.02em;
+    }
+    .print-header p {
+      margin: 0;
+      color: #6b5c46;
+      font-size: 13px;
+    }
+    .print-actions {
+      text-align: center;
+      margin-bottom: 18px;
+    }
+    .print-actions button {
+      font-size: 14px;
+      padding: 8px 18px;
+      border-radius: 6px;
+      border: 1px solid #b8935a;
+      background: #d1892f;
+      color: #fff;
+      cursor: pointer;
+    }
+    .print-actions button:hover { background: #b8752a; }
+
+    table.cal {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+    table.cal th {
+      background: #32230f;
+      color: #f0d282;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 6px 0;
+      border: 1px solid #32230f;
+    }
+    table.cal td {
+      border: 1px solid #cbb98f;
+      vertical-align: top;
+      padding: 4px 5px;
+      height: 90px;
+      width: 14.28%;
+      font-size: 10px;
+    }
+    td.outside { background: #ebe6df; }
+    td.weekend { background: #f5f0e6; }
+    td.today   { background: #fff0c8; }
+
+    .day-num {
+      font-weight: 700;
+      font-size: 12px;
+      color: #503c1e;
+      display: block;
+      margin-bottom: 3px;
+    }
+    .shift-line {
+      display: block;
+      margin-bottom: 2px;
+      line-height: 1.25;
+    }
+    .shift-time { color: #6b5c46; }
+    .shift-name { font-weight: 600; }
+    .shift-role { color: #6b5c46; font-style: italic; }
+    .shift-unassigned { color: #b23a2a; font-weight: 600; }
+
+    @media print {
+      .print-actions { display: none; }
+      body { padding: 0; }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="print-actions">
+    <button onclick="window.print()">🖨 Print / Save as PDF</button>
+  </div>
+
+  <div class="print-header">
+    <h1>BarBoard — Monthly Schedule</h1>
+    <p>{{ month_name }} {{ year }}</p>
+  </div>
+
+  <table class="cal">
+    <thead>
+      <tr>
+        <th>Mon</th><th>Tue</th><th>Wed</th><th>Thu</th>
+        <th>Fri</th><th>Sat</th><th>Sun</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for week in weeks %}
+      <tr>
+        {% for col_idx in range(7) %}
+        {% set day_num = week[col_idx] %}
+        {% if day_num == 0 %}
+        <td class="outside"></td>
+        {% else %}
+        {% set day_str = "%04d-%02d-%02d"|format(year, month, day_num) %}
+        {% set is_today = day_str == today %}
+        {% set is_weekend = col_idx >= 5 %}
+        <td class="{% if is_today %}today{% elif is_weekend %}weekend{% endif %}">
+          <span class="day-num">{{ day_num }}</span>
+          {% for s in shifts_by_date.get(day_str, []) %}
+          <span class="shift-line">
+            <span class="shift-time">{{ s.start_time }}-{{ s.end_time }}</span>
+            {% if s.full_name %}
+            <span class="shift-name">{{ s.full_name }}</span>
+            {% else %}
+            <span class="shift-unassigned">Unassigned</span>
+            {% endif %}
+            {% if s.role_label %}<span class="shift-role">({{ s.role_label }})</span>{% endif %}
+          </span>
+          {% endfor %}
+        </td>
+        {% endif %}
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+</body>
+</html>

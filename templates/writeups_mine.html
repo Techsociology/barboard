@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}My Writeups{% endblock %}
+{% block page_title %}My Writeups{% endblock %}
+
+{% block content %}
+<div class="panel panel--narrow">
+  <div class="panel-header">
+    <h2 class="panel-title">📝 My Writeups</h2>
+  </div>
+  <div class="panel-body">
+    {% if writeups %}
+    <div class="notif-list">
+      {% for w in writeups %}
+      <div class="notif-item notif-item--unread">
+        <span class="notif-item__icon">⚠</span>
+        <div class="notif-item__body">
+          <div class="notif-item__msg">
+            <strong>{{ w.rule_name or 'Policy Violation' }}</strong>
+            {% if w.late_minutes == -1 %}
+            — <span class="badge badge--danger">No-show</span>{% if w.shift_date %} on {{ w.shift_date }}{% endif %}
+            {% elif w.late_minutes and w.late_minutes > 0 %}
+            — <span class="badge badge--pending">{{ w.late_minutes }}min late</span>{% if w.shift_date %} on {{ w.shift_date }}{% endif %}
+            {% endif %}
+          </div>
+          {% if w.notes %}
+          <div style="font-size:0.88rem;color:var(--text);margin-top:0.25rem;">{{ w.notes }}</div>
+          {% endif %}
+          <div class="notif-item__time">Issued {{ w.created_at[:10] }} by {{ w.issuer_name }}</div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    <p style="margin-top:1rem;font-size:0.85rem;color:var(--text-muted);">
+      If you have questions about a writeup, please speak with your manager.
+    </p>
+    {% else %}
+    <p class="empty-state">You have no writeups on record. Keep it up! 🎉</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

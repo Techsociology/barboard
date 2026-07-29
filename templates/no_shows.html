@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}No-Shows{% endblock %}
+{% block page_title %}No-Shows{% endblock %}
+
+{% block content %}
+
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">🚫 No-Show Detection</h2>
+    {% if g_user.role == 'admin' %}
+    <a href="{{ url_for('settings') }}" class="btn btn-sm btn-ghost">⚙ No-Show Settings →</a>
+    {% endif %}
+  </div>
+  <div class="panel-body">
+    <form method="get" style="display:flex;gap:0.75rem;align-items:flex-end;flex-wrap:wrap;margin-bottom:1.25rem;">
+      <div class="field-group" style="margin:0;flex:1;min-width:160px;">
+        <label class="field-label">Check shifts up to date</label>
+        <input type="date" name="date" class="field-input" value="{{ check_date }}">
+      </div>
+      <button type="submit" class="btn btn-primary" style="margin-bottom:0.1rem;">Check</button>
+    </form>
+    <p style="font-size:0.82rem;color:var(--text-muted);margin:0;">
+      Flags staff who never clocked in at all for a scheduled shift, once the shift start time
+      + configured delay has passed. <strong>Clocking in late is not a no-show</strong> — lateness
+      is handled separately via auto-writeup on clock-in. Writeups are also issued automatically in the background.
+    </p>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">
+      Results
+      {% set unflagged = results | selectattr('already_flagged', 'equalto', false) | list %}
+      {% if unflagged %}
+      <span class="badge badge--danger" style="margin-left:0.5rem;">{{ unflagged | length }} unflagged</span>
+      {% endif %}
+    </h2>
+  </div>
+  <div class="panel-body">
+    {% if results %}
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Staff Member</th>
+          <th>Shift</th>
+          <th>Role</th>
+          <th>Status</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in results %}
+        {% set s = item.shift %}
+        <tr {% if item.already_flagged %}class="row-inactive"{% endif %}>
+          <td>{{ s.day_date }}</td>
+          <td><strong>{{ s.full_name }}</strong><br><span class="text-muted" style="font-size:0.8rem;">{{ s.username }}</span></td>
+          <td>{{ s.start_time }} – {{ s.end_time }}</td>
+          <td class="text-muted">{{ s.role_label or '—' }}</td>
+          <td>
+            {% if item.already_flagged %}
+            <span class="badge badge--inactive">Writeup issued</span>
+            {% else %}
+            <span class="badge badge--danger">Never clocked in</span>
+            {% endif %}
+          </td>
+          <td class="actions-cell">
+            {% if not item.already_flagged %}
+            <form method="post" action="{{ url_for('flag_no_show') }}"
+                  onsubmit="return confirm('Issue a no-show writeup for {{ s.full_name }} on {{ s.day_date }}?')">
+              <input type="hidden" name="user_id" value="{{ s.user_id }}">
+              <input type="hidden" name="shift_date" value="{{ s.day_date }}">
+              <button type="submit" class="btn btn-xs btn-danger">Issue Writeup</button>
+            </form>
+            {% else %}
+            <span class="text-muted" style="font-size:0.82rem;">Already flagged</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-state"><span class="empty-state-icon">✅</span>No no-shows detected for the selected period.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

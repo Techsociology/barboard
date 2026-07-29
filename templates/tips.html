@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Tip Pool{% endblock %}
+{% block page_title %}Tip Pool{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">💰 Tip Distribution History</h2>
+    {% if g_user.role in MANAGER_ROLES %}
+    <div style="display:flex;gap:0.5rem">
+      <a href="{{ url_for('tip_audit') }}" class="btn btn-sm btn-ghost">🔍 Audit Log</a>
+      <a href="{{ url_for('new_tip') }}" class="btn btn-accent">+ Record Tips</a>
+    </div>
+    {% endif %}
+  </div>
+  <div class="panel-body">
+    {% if tip_records %}
+    <table class="data-table">
+      <thead>
+        <tr><th>Date</th><th>Total Tips</th><th>Recorded By</th><th>Posted</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for t in tip_records %}
+        <tr>
+          <td>{{ t.tip_date }}</td>
+          <td><strong>${{ "%.2f" | format(t.total_tips) }}</strong></td>
+          <td class="text-muted">{{ t.creator or '—' }}</td>
+          <td class="text-muted">{{ t.created_at[:16] }}</td>
+          <td class="actions-cell">
+            <a href="{{ url_for('tip_detail', tip_id=t.id) }}" class="btn btn-xs btn-ghost">View</a>
+            {% if g_user.role in MANAGER_ROLES %}
+            <a href="{{ url_for('edit_tip', tip_id=t.id) }}" class="btn btn-xs btn-secondary">Edit</a>
+            <form method="post" action="{{ url_for('delete_tip', tip_id=t.id) }}" style="display:inline"
+                  onsubmit="return confirm('Delete this tip record?')">
+              <button type="submit" class="btn btn-xs btn-danger">Del</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-state">No tip records yet.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

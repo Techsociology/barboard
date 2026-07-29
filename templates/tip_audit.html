@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Tip Audit Log{% endblock %}
+{% block page_title %}Tip Pool Audit Log{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">🔍 Tip Pool — Full Audit Log</h2>
+    <a href="{{ url_for('tips') }}" class="btn btn-sm btn-ghost">← Back to Tips</a>
+  </div>
+  <div class="panel-body">
+    <p class="text-muted" style="margin-bottom:1rem">
+      Every tip record creation, edit, and deletion is logged here with the acting manager,
+      timestamp, and a full snapshot of the data at that moment.
+      This log is append-only and cannot be edited.
+    </p>
+    {% if log %}
+    <table class="data-table">
+      <thead>
+        <tr><th>Timestamp</th><th>Action</th><th>Tip #</th><th>Manager</th><th>Note</th><th>Detail</th></tr>
+      </thead>
+      <tbody>
+        {% for entry in log %}
+        <tr>
+          <td class="text-muted" style="white-space:nowrap">{{ entry.created_at[:16] }}</td>
+          <td>
+            {% if entry.action == 'created' %}<span class="badge badge--success">created</span>
+            {% elif entry.action == 'edited' %}<span class="badge badge--warning">edited</span>
+            {% else %}<span class="badge badge--danger">deleted</span>{% endif %}
+          </td>
+          <td>
+            {% if entry.action != 'deleted' %}
+              <a href="{{ url_for('tip_detail', tip_id=entry.tip_id) }}">#{{ entry.tip_id }}</a>
+            {% else %}
+              #{{ entry.tip_id }} <span class="text-muted">(deleted)</span>
+            {% endif %}
+          </td>
+          <td>{{ entry.actor_name or '—' }}</td>
+          <td class="text-muted">{{ entry.note or '' }}</td>
+          <td>
+            <details style="cursor:pointer">
+              <summary class="btn btn-xs btn-ghost">snapshot</summary>
+              <pre style="margin-top:0.5rem;font-size:0.72rem;overflow:auto;max-height:180px;background:var(--bg-input);padding:0.5rem;border-radius:4px">{{ entry.snapshot }}</pre>
+            </details>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-state">No audit entries yet.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

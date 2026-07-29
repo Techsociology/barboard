@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}Reports{% endblock %}
+{% block page_title %}Reports & Exports{% endblock %}
+
+{% block content %}
+
+<div class="reports-grid">
+
+  <!-- Schedule PDF -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">📅 Schedule PDF</h2>
+    </div>
+    <div class="panel-body">
+      <p class="text-muted">Opens a printable monthly calendar in a new tab — use your browser's Print dialog and choose "Save as PDF".</p>
+      <form action="{{ url_for('schedule_pdf') }}" method="get" target="_blank" class="field-row" style="margin-top:1rem">
+        <div class="field-group">
+          <label class="field-label">Month</label>
+          <input type="month" name="month" class="field-input" value="{{ today[:7] }}">
+        </div>
+        <div class="field-group field-group--btn">
+          <label class="field-label">&nbsp;</label>
+          <button type="submit" class="btn btn-accent">🖨 Open Printable Schedule</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Time Clock CSV -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">🕐 Time Clock CSV</h2>
+    </div>
+    <div class="panel-body">
+      <p class="text-muted">Export all time clock records for a date range.</p>
+      <form action="{{ url_for('timeclock_csv') }}" method="get" class="field-row" style="margin-top:1rem">
+        <div class="field-group">
+          <label class="field-label">From</label>
+          <input type="date" name="start_date" class="field-input" value="{{ pay_period_start }}">
+        </div>
+        <div class="field-group">
+          <label class="field-label">To</label>
+          <input type="date" name="end_date" class="field-input" value="{{ today }}">
+        </div>
+        <div class="field-group field-group--btn">
+          <label class="field-label">&nbsp;</label>
+          <button type="submit" class="btn btn-accent">⬇ Export CSV</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Payroll CSV -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">💼 Payroll Export</h2>
+    </div>
+    <div class="panel-body">
+      <p class="text-muted">Export payroll summary (name, total hours, overtime) for a pay period.</p>
+      <form action="{{ url_for('payroll_csv') }}" method="get" class="field-row" style="margin-top:1rem">
+        <div class="field-group">
+          <label class="field-label">Period Start</label>
+          <input type="date" name="start_date" class="field-input" value="{{ pay_period_start }}">
+        </div>
+        <div class="field-group">
+          <label class="field-label">Period End</label>
+          <input type="date" name="end_date" class="field-input" value="{{ today }}">
+        </div>
+        <div class="field-group field-group--btn">
+          <label class="field-label">&nbsp;</label>
+          <button type="submit" class="btn btn-accent">⬇ Export CSV</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Hours Summary -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">📊 Hours Summary</h2>
+    </div>
+    <div class="panel-body">
+      <p class="text-muted">View worked hours per employee for a date range.</p>
+      <form action="{{ url_for('hours_summary') }}" method="get" class="field-row" style="margin-top:1rem">
+        <div class="field-group">
+          <label class="field-label">From</label>
+          <input type="date" name="start_date" class="field-input" value="{{ pay_period_start }}">
+        </div>
+        <div class="field-group">
+          <label class="field-label">To</label>
+          <input type="date" name="end_date" class="field-input" value="{{ today }}">
+        </div>
+        <div class="field-group field-group--btn">
+          <label class="field-label">&nbsp;</label>
+          <button type="submit" class="btn btn-primary">View Report</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+</div>
+
+<!-- Fair Scheduling Stats -->
+<div class="panel" style="margin-top:1.5rem">
+  <div class="panel-header">
+    <h2 class="panel-title">⚖ Fair Scheduling Stats</h2>
+  </div>
+  <div class="panel-body">
+    {% if fair_stats %}
+    <p class="text-muted" style="margin-bottom:1rem">Track distribution of undesirable shifts to ensure fairness.</p>
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Employee</th>
+          <th>🌙 Friday Nights</th>
+          <th>🔒 Closing Shifts</th>
+          <th>📅 Weekend Shifts</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for uid, s in fair_stats.items() %}
+        <tr>
+          <td><strong>{{ s.full_name }}</strong></td>
+          <td>
+            <span class="fair-count {% if s.friday_nights > 4 %}fair-count--high{% endif %}">
+              {{ s.friday_nights or 0 }}
+            </span>
+          </td>
+          <td>
+            <span class="fair-count {% if s.closing > 6 %}fair-count--high{% endif %}">
+              {{ s.closing or 0 }}
+            </span>
+          </td>
+          <td>
+            <span class="fair-count {% if s.weekend > 8 %}fair-count--high{% endif %}">
+              {{ s.weekend or 0 }}
+            </span>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="text-muted" style="margin-top:0.75rem;font-size:0.8rem">
+      <span class="fair-count fair-count--high">High</span> = may be over-assigned undesirable slots.
+    </p>
+    {% else %}
+    <p class="empty-state">No shift data yet. Add shifts to the schedule to see stats.</p>
+    {% endif %}
+  </div>
+</div>
+
+{% endblock %}

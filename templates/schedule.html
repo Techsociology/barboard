@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block title %}Schedule — {{ month_name }} {{ year }}{% endblock %}
+{% block page_title %}Monthly Schedule{% endblock %}
+
+{% block content %}
+
+<!-- Month navigation -->
+<div class="week-nav">
+  <a href="{{ url_for('schedule', month=prev_month, staff=staff_filter or '') }}" class="btn btn-ghost">← Prev</a>
+  <div class="week-nav-center">
+    <span class="week-label"><strong>{{ month_name }} {{ year }}</strong></span>
+    <form method="get" action="{{ url_for('schedule') }}" class="week-jump-form">
+      <input type="month" name="month" class="field-input field-input--sm"
+             value="{{ month_str }}" onchange="this.form.submit()">
+      {% if staff_filter %}<input type="hidden" name="staff" value="{{ staff_filter }}">{% endif %}
+    </form>
+  </div>
+  <a href="{{ url_for('schedule', month=next_month, staff=staff_filter or '') }}" class="btn btn-ghost">Next →</a>
+</div>
+
+{% if coverage_issues %}
+<div class="coverage-alerts">
+  <h3 class="coverage-title">⚠ Coverage Issues</h3>
+  {% for day, issue in coverage_issues %}
+  <div class="coverage-alert"><strong>{{ day }}</strong>: {{ issue }}</div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if overtime_flags %}
+<div class="coverage-alerts coverage-alerts--ot">
+  <h3 class="coverage-title">⏱ Overtime Warnings</h3>
+  {% for ws, flags in overtime_flags.items() %}
+    {% for f in flags %}
+    <div class="coverage-alert coverage-alert--ot">
+      <strong>{{ f.full_name }}</strong>
+      — {{ f.scheduled_hours }}h scheduled this week
+      <span class="badge badge--danger" style="margin-left:0.35rem;">+{{ f.overtime_hours }}h OT</span>
+    </div>
+    {% endfor %}
+  {% endfor %}
+</div>
+{% endif %}
+
+<!-- Actions + Staff Filter -->
+<div class="schedule-actions" style="flex-wrap:wrap;gap:0.5rem;">
+  {% if g_user.role in MANAGER_ROLES %}
+  <a href="{{ url_for('add_shift') }}?day={{ today }}" class="btn btn-accent">+ Add Shift</a>
+  <a href="{{ url_for('templates') }}" class="btn btn-ghost">📋 Templates</a>
+  <a href="{{ url_for('schedule_pdf', month=month_str) }}" target="_blank" class="btn btn-ghost">🖨 Print / PDF</a>
+  {% endif %}
+
+  <!-- Per-person filter -->
+  <form method="get" action="{{ url_for('schedule') }}" style="display:flex;gap:0.4rem;align-items:center;margin-left:auto;">
+    <input type="hidden" name="month" value="{{ month_str }}">
+    <select name="staff" class="field-input field-input--sm" onchange="this.form.submit()" style="width:auto;">
+      <option value="">👤 All Staff</option>
+      {% for u in all_users %}
+      <option value="{{ u.id }}" {% if staff_filter == u.id %}selected{% endif %}>{{ u.full_name }}</option>
+      {% endfor %}
+    </select>
+    {% if staff_filter %}
+    <a href="{{ url_for('schedule', month=month_str) }}" class="btn btn-sm btn-ghost" title="Clear filter">✕</a>
+    {% endif %}
+  </form>
+</div>
+
+<!-- Monthly Calendar Grid -->
+<div class="month-calendar">
+  <!-- Day-of-week headers -->
+  <div class="month-header-row">
+    {% for d in ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'] %}
+    <div class="month-col-header {% if loop.index > 5 %}month-col-header--weekend{% endif %}">{{ d }}</div>
+    {% endfor %}
+  </div>
+
+  <!-- Calendar weeks -->
+  {% for week in weeks %}
+  <div class="month-week-row">
+    {% for col_idx in range(7) %}
+    {% set day_num = week[col_idx] %}
+    {% if day_num == 0 %}
+    <div class="month-cell month-cell--outside"></div>
+    {% else %}
+    {% set day_str = "%04d-%02d-%02d"|format(year, month, day_num) %}
+    {% set is_today = day_str == today %}
+    {% set is_weekend = col_idx >= 5 %}
+    <div class="month-cell
+                {% if is_today %}month-cell--today{% endif %}
+                {% if is_weekend %}month-cell--weekend{% endif %}"
+         data-date="{{ day_str }}"
+         id="day-{{ day_str }}">
+
+      <div class="month-cell-header">
+        <span class="month-day-num {% if is_today %}month-day-num--today{% endif %}">{{ day_num }}</span>
+        {% if g_user.role in MANAGER_ROLES %}
+        <a href="{{ url_for('add_shift') }}?day={{ day_str }}" class="month-add-btn" title="Add shift">+</a>
+        {% endif %}
+      </div>
+
+      <div class="month-cell-shifts" id="shifts-{{ day_str }}">
+        {% set day_shifts = shifts_by_date.get(day_str, []) %}
+        {% for shift in day_shifts %}
+        {# ── per-shift attendance status ── #}
+        {% if is_today %}
+          {% set att = shift_attendance.get(shift.id) %}
+        {% else %}
+          {% set att = none %}
+        {% endif %}
+
+        {# ── pill CSS class ── #}
+        {% if not shift.user_id %}
+          {% set pill_cls = "shift-pill--unassigned" %}
+        {% elif att == "noshow" %}
+          {% set pill_cls = "shift-pill--noshow" %}
+        {% elif att == "late" or att == "late_active" %}
+          {% set pill_cls = "shift-pill--late" %}
+        {% elif att == "active" or att == "worked" %}
+          {% set pill_cls = "shift-pill--clocked-in" %}
+        {% elif not is_today and day_str < today and shift.id in worked_shift_ids %}
+          {% set pill_cls = "shift-pill--worked" %}
+        {% else %}
+          {% set pill_cls = "" %}
+        {% endif %}
+        <div class="shift-pill {{ pill_cls }}
+                    {% if staff_filter and shift.user_id != staff_filter %}shift-pill--dim{% endif %}"
+             {% if g_user.role in MANAGER_ROLES %}
+             draggable="true"
+             data-shift-id="{{ shift.id }}"
+             data-date="{{ shift.day_date }}"
+             {% endif %}
+             title="{{ shift.full_name or 'Unassigned' }} · {{ shift.start_time }}–{{ shift.end_time }}{% if shift.role_label %} · {{ shift.role_label }}{% endif %}{% if shift.notes %} · 📝 {{ shift.notes }}{% endif %}">
+          <span class="pill-time">{{ shift.start_time }}–{{ shift.end_time }}</span>
+          <span class="pill-name">{{ shift.full_name or '⚠ Unassigned' }}</span>
+          {% if att == "active" or att == "late_active" %}
+          <span class="pill-clocked" title="Currently clocked in">●</span>
+          {% endif %}
+          {% if att == "noshow" %}
+          <span class="pill-noshow-icon" title="No-show">✗</span>
+          {% elif att == "late" or att == "late_active" %}
+          <span class="pill-late-icon" title="Late clock-in">⚠</span>
+          {% endif %}
+          {% if shift.role_label %}
+          <span class="pill-role">{{ shift.role_label }}</span>
+          {% endif %}
+          {% if shift.notes %}
+          <span class="pill-note" title="{{ shift.notes }}">📝</span>
+          {% endif %}
+
+          <!-- Availability hint -->
+          {% if avail_map.get(shift.user_id) %}
+            {% set avail = avail_map[shift.user_id].get(col_idx) %}
+            {% if avail and not avail.available %}
+            <span class="pill-warn" title="Marked unavailable this day">⚠</span>
+            {% endif %}
+          {% endif %}
+
+          {% if g_user.role in MANAGER_ROLES %}
+          <span class="pill-actions">
+            <a href="{{ url_for('edit_shift', shift_id=shift.id) }}" class="pill-btn">✏</a>
+            <form method="post" action="{{ url_for('delete_shift', shift_id=shift.id) }}"
+                  style="display:inline" onsubmit="return confirm('Delete this shift?')">
+              <button type="submit" class="pill-btn pill-btn--del">✕</button>
+            </form>
+          </span>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+
+    </div>
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+
+<!-- Legend -->
+<div class="schedule-legend" style="margin-top:1rem;flex-wrap:wrap;gap:0.5rem;">
+  <span class="legend-item"><span class="legend-dot legend-dot--today"></span> Today</span>
+  <span class="legend-item"><span class="legend-dot legend-dot--unassigned"></span> Unassigned</span>
+  <span class="legend-item"><span class="legend-dot legend-dot--clocked-in"></span> Clocked In</span>
+  <span class="legend-item"><span class="legend-dot legend-dot--late"></span> Late Clock-In</span>
+  <span class="legend-item"><span class="legend-dot legend-dot--noshow"></span> No-Show</span>
+  <span class="legend-item"><span class="legend-dot legend-dot--avail-warn"></span> Availability Warning</span>
+  {% if g_user.role in MANAGER_ROLES %}
+  <span class="legend-hint">Drag shifts to move to another day</span>
+  {% endif %}
+</div>
+
+{% endblock %}

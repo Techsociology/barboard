@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Edit Time Record{% endblock %}
+{% block page_title %}Edit Time Record{% endblock %}
+
+{% block content %}
+<div class="panel panel--narrow">
+  <div class="panel-header">
+    <h2 class="panel-title">✏ Edit Time Record #{{ record.id }}</h2>
+    <a href="{{ url_for('timeclock_admin') }}" class="btn btn-sm btn-ghost">← Back</a>
+  </div>
+  <div class="panel-body">
+    <form method="post">
+      <div class="field-group">
+        <label class="field-label">Clock In</label>
+        <input type="datetime-local" name="clock_in" class="field-input"
+               value="{{ record.clock_in[:16] }}" required>
+      </div>
+      <div class="field-group">
+        <label class="field-label">Clock Out (leave blank if still open)</label>
+        <input type="datetime-local" name="clock_out" id="clockOutField" class="field-input"
+               value="{{ record.clock_out[:16] if record.clock_out else '' }}">
+        <button type="button" class="btn btn-sm btn-ghost" style="margin-top:0.4rem;"
+                onclick="document.getElementById('clockOutField').value='';">
+          ✕ Clear (reopen shift)
+        </button>
+      </div>
+      <div class="field-group">
+        <label class="field-label">Break (minutes)</label>
+        <input type="number" name="break_mins" class="field-input"
+               value="{{ record.break_mins }}" min="0" max="480">
+      </div>
+      <div class="field-group">
+        <label class="field-label">Notes</label>
+        <textarea name="notes" class="field-input" rows="3">{{ record.notes or '' }}</textarea>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Save Changes</button>
+        <a href="{{ url_for('timeclock_admin') }}" class="btn btn-ghost">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

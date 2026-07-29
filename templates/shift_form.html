@@ -1,0 +1,182 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit' if action == 'edit' else 'Add' }} Shift{% endblock %}
+{% block page_title %}{{ 'Edit' if action == 'edit' else 'Add' }} Shift{% endblock %}
+
+{% block content %}
+<div class="panel panel--narrow">
+  <div class="panel-header">
+    <h2 class="panel-title">{{ '✏ Edit Shift' if action == 'edit' else '+ Add Shift' }}</h2>
+    <a href="{{ url_for('schedule', month=month_str) }}" class="btn btn-sm btn-ghost">← Back</a>
+  </div>
+  <div class="panel-body">
+    <form method="post">
+      <div class="field-group">
+        <label class="field-label">Staff Member</label>
+        <select name="user_id" class="field-input" id="shiftUserSelect">
+          <option value="">— Unassigned —</option>
+          {% for u in users %}
+          <option value="{{ u.id }}" {% if shift and shift.user_id == u.id %}selected{% endif %}>
+            {{ u.full_name }} ({{ u.role }})
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label">Date</label>
+        <input type="date" name="day_date" class="field-input"
+               value="{{ shift.day_date if shift else day_date }}" required>
+      </div>
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label">Start Time</label>
+          <input type="time" name="start_time" class="field-input"
+                 value="{{ shift.start_time if shift else '18:00' }}" required>
+        </div>
+        <div class="field-group">
+          <label class="field-label">End Time</label>
+          <input type="time" name="end_time" class="field-input"
+                 value="{{ shift.end_time if shift else '02:00' }}" required>
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label">Role / Position <span style="color:var(--danger)">*</span></label>
+        <select name="role_label" class="field-input" id="roleSelect" required>
+          <option value="">— Select Role —</option>
+          {% for r in role_labels %}
+          <option value="{{ r }}" {% if shift and shift.role_label == r %}selected{% endif %}>{{ r }}</option>
+          {% endfor %}
+        </select>
+        <small id="certHint" class="field-hint" style="display:none"></small>
+      </div>
+      <div class="field-group">
+        <label class="field-label">Notes</label>
+        <textarea name="notes" class="field-input" rows="2">{{ shift.notes if shift else '' }}</textarea>
+      </div>
+
+      <!-- Availability hint panel -->
+      <div id="availHint" class="avail-panel" style="display:none">
+        <div class="avail-panel-title">📅 Staff Availability</div>
+        <div id="availContent"></div>
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">{{ 'Save Changes' if action == 'edit' else 'Create Shift' }}</button>
+        <a href="{{ url_for('schedule', month=month_str) }}" class="btn btn-ghost">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// ── Cert-based role filtering ──────────────────────────────────────────────
+const USER_CERTS   = {{ user_certs | tojson }};
+const CERT_ROLES   = ["Bartender","Barback","Server","Manager on Duty","Security","Busser","Host"];
+const OPEN_ROLES   = ["Opener","Closer"];
+
+const userSel   = document.getElementById('shiftUserSelect');
+const roleSelect = document.getElementById('roleSelect');
+const certHint  = document.getElementById('certHint');
+
+function filterRoles() {
+  const userId = parseInt(userSel.value);
+  const certs  = USER_CERTS[userId] || [];
+
+  roleSelect.querySelectorAll('option').forEach(opt => {
+    if (!opt.value) return;
+    const needsCert = CERT_ROLES.includes(opt.value);
+    const hasCert   = certs.includes(opt.value);
+    const hide      = needsCert && !hasCert && userId;
+    opt.hidden    = !!hide;
+    opt.disabled  = !!hide;
+  });
+
+  if (roleSelect.selectedOptions[0]?.hidden) roleSelect.value = '';
+
+  if (userId && certs.length === 0) {
+    certHint.textContent = '⚠ No certifications on file — only Opener / Closer available.';
+    certHint.style.display = 'block';
+  } else if (userId && certs.length > 0) {
+    certHint.textContent = `Certified for: ${certs.join(', ')}`;
+    certHint.style.display = 'block';
+  } else {
+    certHint.style.display = 'none';
+  }
+}
+
+userSel.addEventListener('change', filterRoles);
+filterRoles();
+
+// ── Availability + conflict check ───────────────────────────────────────────
+const AVAIL_DATA = {{ avail_data | tojson }};
+const dateInp    = document.querySelector('[name="day_date"]');
+
+// Day-of-week mapping matching Python: Mon=0 … Sun=6
+function jsDowToPython(jsDay) {
+  return jsDay === 0 ? 6 : jsDay - 1;
+}
+
+function loadAvail() {
+  const userId  = userSel.value;
+  const dayDate = dateInp.value;
+  const panel   = document.getElementById('availHint');
+  const content = document.getElementById('availContent');
+
+  if (!userId || !dayDate) { panel.style.display = 'none'; return; }
+
+  const d   = new Date(dayDate + 'T00:00:00');
+  const dow = jsDowToPython(d.getDay());
+
+  // ── 1. Availability preference ──
+  const userAvail = AVAIL_DATA[userId] || {};
+  const dayAvail  = userAvail[String(dow)];
+  let availLines  = [];
+
+  if (dayAvail) {
+    if (!dayAvail.available) {
+      let msg = '⚠ Marked <strong>unavailable</strong> on this day of week.';
+      if (dayAvail.note) msg += ` <span class="text-muted">(${dayAvail.note})</span>`;
+      availLines.push(`<span class="avail-warn">${msg}</span>`);
+    } else {
+      let msg = '✔ Available';
+      if (dayAvail.preferred_start && dayAvail.preferred_end) {
+        msg += ` — preferred hours: <strong>${dayAvail.preferred_start}–${dayAvail.preferred_end}</strong>`;
+      }
+      if (dayAvail.note) msg += `. <span class="text-muted">${dayAvail.note}</span>`;
+      availLines.push(`<span class="avail-ok">${msg}</span>`);
+    }
+  } else {
+    availLines.push('<span class="text-muted">No availability preference set for this day.</span>');
+  }
+
+  // ── 2. Shift conflicts (from API) ──
+  const mon = new Date(d);
+  mon.setDate(d.getDate() - dow);
+  const weekStr = mon.toISOString().slice(0, 10);
+
+  fetch(`/api/user-shifts?user_id=${userId}&week=${weekStr}`)
+    .then(r => r.json())
+    .then(shifts => {
+      const dayShifts = shifts.filter(s => s.day_date === dayDate);
+      if (dayShifts.length) {
+        availLines.push(
+          `<span class="avail-warn">⚠ Already has ${dayShifts.length} shift(s) this day.</span>`
+        );
+      } else {
+        availLines.push('<span class="avail-ok">✔ No shift conflicts on this day.</span>');
+      }
+      content.innerHTML = availLines.join('<br>');
+      panel.style.display = 'block';
+    })
+    .catch(() => {
+      content.innerHTML = availLines.join('<br>');
+      panel.style.display = 'block';
+    });
+}
+
+userSel.addEventListener('change', loadAvail);
+dateInp.addEventListener('change', loadAvail);
+loadAvail();
+</script>
+{% endblock %}

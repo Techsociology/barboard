@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Issue Writeup{% endblock %}
+{% block page_title %}Issue Writeup{% endblock %}
+
+{% block content %}
+<div class="panel panel--narrow">
+  <div class="panel-header">
+    <h2 class="panel-title">📝 Issue a Writeup</h2>
+  </div>
+  <div class="panel-body">
+    <form method="post">
+      <div class="field-group">
+        <label class="field-label">Staff Member <span class="required">*</span></label>
+        <select name="user_id" class="field-input" required>
+          <option value="">— Select staff —</option>
+          {% for u in staff %}
+          <option value="{{ u.id }}" {% if preselect_user == u.id %}selected{% endif %}>
+            {{ u.full_name }} — {{ u.role | capitalize }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label">Reason <span class="required">*</span></label>
+        <textarea name="notes" class="field-input" rows="4"
+                  placeholder="Describe the incident, date, and any context..."
+                  required></textarea>
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-accent">Issue Writeup</button>
+        <a href="{{ url_for('writeups') }}" class="btn btn-ghost">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

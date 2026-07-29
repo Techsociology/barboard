@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Writeups{% endblock %}
+{% block page_title %}Writeups{% endblock %}
+
+{% block content %}
+
+{% if g_user.role == 'admin' %}
+<div class="panel panel--info" style="border-color:var(--border-2);">
+  <div class="panel-body" style="padding:0.75rem 1.25rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;">
+    <span style="font-size:0.875rem;color:var(--text-2);">Writeup thresholds, no-show delay, and trusted device settings have moved.</span>
+    <a href="{{ url_for('settings') }}" class="btn btn-sm btn-ghost">⚙ Go to Settings →</a>
+  </div>
+</div>
+{% endif %}
+
+<!-- ── Writeups list ── -->
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">📝 All Writeups ({{ total }})</h2>
+    <div class="panel-actions">
+      <a href="{{ url_for('new_writeup') }}" class="btn btn-accent">+ Issue Writeup</a>
+    </div>
+  </div>
+  <div class="panel-body">
+    <div class="settings-info" style="margin-bottom:1rem;padding:0.6rem 1rem;background:var(--surface);border-radius:var(--radius);font-size:0.85rem;color:var(--text-muted);">
+      Auto-suspend after
+      <strong style="color:var(--text);">{{ settings.suspension_threshold }} writeup{{ 's' if settings.suspension_threshold != 1 else '' }}</strong>
+      — suspension is
+      <strong style="color:{% if settings.suspension_enabled %}#6dda8e{% else %}var(--text-muted){% endif %}">
+        {{ 'enabled' if settings.suspension_enabled else 'disabled' }}
+      </strong>
+    </div>
+
+    {% if writeups %}
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Staff Member</th>
+          <th>Reason</th>
+          <th>Issued By</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for w in writeups %}
+        <tr>
+          <td class="text-muted">{{ w.created_at[:10] }}</td>
+          <td>
+            <strong>{{ w.staff_name }}</strong>
+            <div style="font-size:0.78rem;color:var(--text-muted);">{{ w.username }}</div>
+          </td>
+          <td>
+            {% if w.late_minutes == -1 %}
+            <span class="badge badge--danger">No-show</span>
+            {% if w.shift_date %}<span class="text-muted" style="font-size:0.8rem;"> on {{ w.shift_date }}</span>{% endif %}
+            {% elif w.late_minutes and w.late_minutes > 0 %}
+            <span class="badge badge--pending">{{ w.late_minutes }}min late</span>
+            {% if w.shift_date %}<span class="text-muted" style="font-size:0.8rem;"> on {{ w.shift_date }}</span>{% endif %}
+            {% endif %}
+            {% if w.notes %}
+            <div style="font-size:0.85rem;color:var(--text-muted);margin-top:0.2rem;">{{ w.notes }}</div>
+            {% endif %}
+          </td>
+          <td class="text-muted">{{ w.issuer_name }}</td>
+          <td class="actions-cell">
+            {% if g_user.role == 'admin' %}
+            <form method="post" action="{{ url_for('delete_writeup', writeup_id=w.id) }}" style="display:inline"
+                  onsubmit="return confirm('Remove this writeup? This cannot be undone.')">
+              <button type="submit" class="btn btn-xs btn-danger">Remove</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-state">No writeups on record.</p>
+    {% endif %}
+
+    {% if total > per_page %}
+    <div style="display:flex;gap:0.5rem;justify-content:center;margin-top:1.25rem;flex-wrap:wrap;">
+      {% if page > 1 %}
+      <a href="{{ url_for('writeups', page=page-1) }}" class="btn btn-ghost btn-sm">← Prev</a>
+      {% endif %}
+      <span style="align-self:center;font-size:0.85rem;color:var(--text-muted);">
+        Page {{ page }} of {{ ((total - 1) // per_page) + 1 }}
+      </span>
+      {% if page * per_page < total %}
+      <a href="{{ url_for('writeups', page=page+1) }}" class="btn btn-ghost btn-sm">Next →</a>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+{% endblock %}
