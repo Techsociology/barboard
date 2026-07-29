@@ -8,6 +8,10 @@ Self-hosted bar staff management — scheduling, time clock, tip pool, and payro
 
 > **Hobbyist project** — personally tested and stable for day-to-day use, but not a certified payroll or HR system. See the [disclaimer](#payroll--compliance-disclaimer) below.
 
+<p align="center">
+  <img src="./images/BarBoard-01.png" width="600" />
+</p>
+
 ---
 
 ## Features
