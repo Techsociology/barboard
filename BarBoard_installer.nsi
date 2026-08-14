@@ -2,15 +2,19 @@
 ; Requires NSIS 3.x and the built dist\BarBoard.exe
 
 !define APP_NAME      "BarBoard"
-!define APP_VERSION   "1.0.0"
-!define APP_PUBLISHER "BarBoard"
+; VERSION is passed in by the CI workflow via /DVERSION=x.y.z
+; When compiling locally without /DVERSION, fall back to "0.0.0"
+!ifndef VERSION
+  !define VERSION "0.0.0"
+!endif
+!define APP_PUBLISHER "Techsociology(Aran)"
 !define APP_EXE       "BarBoard.exe"
 !define INSTALL_DIR   "$PROGRAMFILES\BarBoard"
 !define DATA_DIR      "$APPDATA\BarBoard"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\BarBoard"
 
-Name            "${APP_NAME} ${APP_VERSION}"
-OutFile         "BarBoard_Setup_${APP_VERSION}.exe"
+Name            "${APP_NAME} ${VERSION}"
+OutFile         "BarBoard_Setup_${VERSION}.exe"
 InstallDir      "${INSTALL_DIR}"
 InstallDirRegKey HKLM "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel admin
@@ -47,7 +51,7 @@ Section "Install"
 
     ; Registry entries for Add/Remove Programs
     WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName"      "${APP_NAME}"
-    WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion"   "${APP_VERSION}"
+    WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion"   "${VERSION}"
     WriteRegStr HKLM "${UNINSTALL_KEY}" "Publisher"        "${APP_PUBLISHER}"
     WriteRegStr HKLM "${UNINSTALL_KEY}" "InstallLocation"  "$INSTDIR"
     WriteRegStr HKLM "${UNINSTALL_KEY}" "UninstallString"  "$INSTDIR\Uninstall.exe"

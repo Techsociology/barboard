@@ -1,0 +1,143 @@
+name: Build BarBoard
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag for artifact names (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+      pre_release:
+        description: "Mark as pre-release?"
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            build_script: build_exe.bat
+            platform: windows
+            artifact_path: dist/BarBoard.exe
+          - os: ubuntu-latest
+            build_script: build_linux.sh
+            platform: linux
+            artifact_path: dist/BarBoard
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install NSIS (Windows installer)
+        if: matrix.os == 'windows-latest'
+        run: choco install nsis -y
+
+      - name: Install python3-venv (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y python3-venv
+
+      - name: Make build script executable (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: chmod +x ${{ matrix.build_script }}
+
+      # //Portable build only — build_exe.bat / build_linux.sh no longer touch NSIS,//
+      # //so a user building from source gets exactly one executable, no installer step forced on them.//
+      - name: Run build (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: cmd
+        run: ${{ matrix.build_script }} < nul
+
+      - name: Run build (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: ./${{ matrix.build_script }}
+
+      - name: Zip portable (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: Compress-Archive -Path "${{ matrix.artifact_path }}" -DestinationPath "BarBoard_windows_${{ inputs.version }}_portable.zip"
+
+      - name: Zip portable (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: zip "BarBoard_linux_${{ inputs.version }}_portable.zip" "${{ matrix.artifact_path }}"
+
+      - name: Upload portable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: BarBoard_${{ matrix.platform }}_${{ inputs.version }}_portable
+          path: BarBoard_${{ matrix.platform }}_${{ inputs.version }}_portable.zip
+          if-no-files-found: error
+
+      # //Installer is built directly here, not via a .bat file — CI-only step,//
+      # //wraps the portable exe from the previous step, source-build users never see it.//
+      - name: Build Windows installer (NSIS)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if (-not $makensis) {
+            $candidate = "C:\Program Files (x86)\NSIS\makensis.exe"
+            if (Test-Path $candidate) {
+              $makensis = $candidate
+            } else {
+              $candidate = "C:\Program Files\NSIS\makensis.exe"
+              if (Test-Path $candidate) { $makensis = $candidate }
+            }
+          } else {
+            $makensis = $makensis.Source
+          }
+
+          if (-not $makensis) {
+            Write-Error "makensis not found — NSIS install may have failed."
+            exit 1
+          }
+
+          Write-Host "Using makensis: $makensis"
+          & $makensis /DVERSION="${{ inputs.version }}" "BarBoard_installer.nsi"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "NSIS installer build failed (exit $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload Windows installer
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BarBoard_windows_${{ inputs.version }}_installer
+          path: BarBoard_Setup_${{ inputs.version }}.exe
+          if-no-files-found: warn
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: v${{ inputs.version }}
+          prerelease: ${{ inputs.pre_release }}
+          generate_release_notes: true
+          files: release-assets/**
+          fail_on_unmatched_files: false
