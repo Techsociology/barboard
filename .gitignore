@@ -26,7 +26,6 @@ env/
 
 # //PyInstaller build output//
 barboard_dist/
-*.spec
 
 # //OS//
 .DS_Store
