@@ -111,20 +111,6 @@
 
 
 /* ---------------------------------------------------------------
-   Confirm dangerous actions
-   --------------------------------------------------------------- */
-(function () {
-  document.querySelectorAll('[data-confirm]').forEach(el => {
-    el.addEventListener('click', (e) => {
-      if (!confirm(el.dataset.confirm)) {
-        e.preventDefault();
-      }
-    });
-  });
-})();
-
-
-/* ---------------------------------------------------------------
    Highlight active nav link (based on current path)
    --------------------------------------------------------------- */
 (function () {
@@ -152,44 +138,6 @@
     }
     update();
     cb.addEventListener('change', update);
-  });
-})();
-
-
-/* ---------------------------------------------------------------
-   Table row click-to-select highlight
-   --------------------------------------------------------------- */
-(function () {
-  document.querySelectorAll('.data-table tbody tr').forEach(tr => {
-    tr.addEventListener('click', (e) => {
-      // Don't trigger when clicking a button/link
-      if (e.target.closest('a, button, form')) return;
-      tr.classList.toggle('row-selected');
-    });
-  });
-})();
-
-
-/* ---------------------------------------------------------------
-   Swap form: auto-select target user and refresh page
-   (handled server-side, but this prevents double-submits)
-   --------------------------------------------------------------- */
-(function () {
-  const targetSel = document.getElementById('targetSelect');
-  if (!targetSel) return;
-
-  // Prevent actual form submission when just changing the dropdown
-  // The onchange="this.form.submit()" on the select is the mechanism.
-  // We prevent the submit button from double-firing:
-  const form = targetSel.closest('form');
-  if (!form) return;
-
-  form.addEventListener('submit', (e) => {
-    // If the action name is "target_id" (the dropdown submit), do nothing
-    const btn = e.submitter;
-    if (btn && btn.name === 'target_id') {
-      // Let it through – this is the dropdown-change form submit
-    }
   });
 })();
 

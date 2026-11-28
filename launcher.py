@@ -10,7 +10,17 @@ import threading
 import time
 import webbrowser
 
-PORT = 5050
+
+def _read_port(default=5050):
+    # // PORT env var, falls back to the default if unset or invalid //
+    try:
+        port = int(os.environ.get("PORT", "").strip() or default)
+    except ValueError:
+        return default
+    return port if 1 <= port <= 65535 else default
+
+
+PORT = _read_port()
 HOST = "0.0.0.0"   # listen on all interfaces — reachable from any device on the LAN
 URL  = f"http://127.0.0.1:{PORT}"   # browser still opens localhost on the host machine
 
@@ -116,7 +126,8 @@ def main():
             msg = (
                 f"Port {PORT} is already in use.\n\n"
                 "BarBoard may already be running.\n"
-                f"Try opening: {URL}"
+                f"Try opening: {URL}\n\n"
+                "To use a different port, set the PORT environment variable."
             )
         else:
             msg = f"Failed to start server:\n{exc}"

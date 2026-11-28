@@ -80,7 +80,7 @@
   <a href="{{ url_for('users') }}" class="nav-link {% if request.endpoint in ('users','new_user','edit_user') %}active{% endif %}">
     <span class="nav-icon">👥</span> Staff Accounts
   </a>
-  <a href="{{ url_for('settings') }}" class="nav-link {% if request.endpoint in ('settings','devices') %}active{% endif %}">
+  <a href="{{ url_for('settings') }}" class="nav-link {% if request.endpoint == 'settings' %}active{% endif %}">
     <span class="nav-icon">⚙</span> Settings
   </a>
   {% endif %}

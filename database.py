@@ -206,8 +206,7 @@ CREATE TABLE IF NOT EXISTS writeup_settings (
     suspension_threshold  INTEGER NOT NULL DEFAULT 3,   -- writeups before auto-suspend
     suspension_enabled    INTEGER NOT NULL DEFAULT 1,
     noshow_buffer_minutes INTEGER NOT NULL DEFAULT 10,  -- minutes after shift START before auto no-show writeup
-    lateness_minutes      INTEGER NOT NULL DEFAULT 15,  -- auto-writeup threshold for late clock-ins (0 = disabled)
-    trusted_device_token  TEXT                          -- cookie token for device-restricted clock-in (NULL = no restriction)
+    lateness_minutes      INTEGER NOT NULL DEFAULT 15   -- auto-writeup threshold for late clock-ins (0 = disabled)
 );
 
 CREATE TABLE IF NOT EXISTS writeups (
@@ -273,8 +272,6 @@ def init_db():
                 conn.execute("ALTER TABLE writeup_settings ADD COLUMN noshow_buffer_minutes INTEGER NOT NULL DEFAULT 10")
         if "lateness_minutes" not in _ws_cols:
             conn.execute("ALTER TABLE writeup_settings ADD COLUMN lateness_minutes INTEGER NOT NULL DEFAULT 15")
-        if "trusted_device_token" not in _ws_cols:
-            conn.execute("ALTER TABLE writeup_settings ADD COLUMN trusted_device_token TEXT")
         # //Drop dead rule_id column from writeups (SQLite >= 3.35)//
         _wu_cols = {r["name"] for r in conn.execute("PRAGMA table_info(writeups)").fetchall()}
         if "rule_id" in _wu_cols:
@@ -1692,7 +1689,7 @@ def reset_user_pin(user_id):
 def get_writeup_settings():
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM writeup_settings WHERE id=1").fetchone()
-        return dict(row) if row else {"suspension_threshold": 3, "suspension_enabled": 1, "noshow_buffer_minutes": 10, "lateness_minutes": 15, "trusted_device_token": None}
+        return dict(row) if row else {"suspension_threshold": 3, "suspension_enabled": 1, "noshow_buffer_minutes": 10, "lateness_minutes": 15}
 
 
 def update_writeup_settings(threshold, enabled, noshow_buffer_minutes=10, lateness_minutes=15):

@@ -25,6 +25,7 @@ Self-hosted bar staff management — scheduling, time clock, tip pool, and payro
 | ✍️ Writeups | Manual + auto-generated (lateness, no-show) |
 | 💰 Tip Pool | Distribute by hours worked, role snapshot, full audit trail |
 | 📊 Payroll Estimates | Hours × rate + daily OT at 1.5× |
+| 📤 Reports & Exports | Hours summary, time-clock CSV, payroll CSV, printable schedule PDF |
 | 🏠 Dashboard | Today's shifts, late clock-ins, no-shows, pending approvals |
 
 ---
@@ -40,6 +41,8 @@ python app.py
 ```
 
 Open `http://localhost:5050` — default login is `admin` / `admin123`, change it immediately.
+
+> `python app.py` is the development entry point: it runs in Flask debug mode and listens on all network interfaces. For everyday use on a shared network, run the packaged build (it serves through Waitress, without debug mode).
 
 ---
 
@@ -76,13 +79,13 @@ Everything is stored in a single SQLite file — `barboard.db`, created automati
 
 ### Windows
 
-Double-click **`build_exe.bat`**. Output lands in `dist\BarBoard\`. Optionally install [NSIS](https://nsis.sourceforge.io/Download) first to also get a single `BarBoard_Setup.exe` installer.
+Double-click **`build_exe.bat`**. Output is a single file, `dist\BarBoard.exe`. Optionally install [NSIS](https://nsis.sourceforge.io/Download) first to also get a single `BarBoard_Setup.exe` installer.
 
 ### Linux
 
 ```bash
 bash build_linux.sh
-# output: dist/BarBoard/BarBoard
+# output: dist/BarBoard
 ```
 
 ### Linux from Windows (WSL2)
@@ -92,7 +95,7 @@ bash build_linux.sh
 cd ~
 git clone https://github.com/techsociology/barboard.git && cd barboard
 bash build_linux.sh
-cp -r dist/BarBoard /mnt/c/Users/YourName/Desktop/
+cp dist/BarBoard /mnt/c/Users/YourName/Desktop/
 ```
 
 > Clone into `~`, not `/mnt/c/...` — Windows drives cause permission errors in WSL.
@@ -105,8 +108,9 @@ cp -r dist/BarBoard /mnt/c/Users/YourName/Desktop/
 |---|---|---|
 | `BARBOARD_DB` | `barboard.db` next to the script | Override DB path |
 | `SECRET_KEY` | Auto-generated `.secret_key` file | Set to keep sessions across restarts |
-| `PORT` | `5050` | Listening port |
+| `PORT` | `5050` | Listening port (invalid values fall back to `5050`) |
 | `FORCE_HTTPS` | `0` | Set `1` when behind an HTTPS proxy |
+| `BARBOARD_DATA` | — | Folder that holds `barboard.db` (ignored if `BARBOARD_DB` is set) |
 
 ---
 

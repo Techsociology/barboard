@@ -1468,24 +1468,6 @@ def delete_writeup(writeup_id):
 # //No-Shows//
 #
 
-@app.route("/no-shows/settings", methods=["POST"])
-@role_required("admin")
-def save_noshow_settings():
-    try:
-        buffer = int(request.form.get("noshow_buffer_minutes", 10))
-    except ValueError:
-        buffer = 10
-    settings = db.get_writeup_settings()
-    db.update_writeup_settings(
-        settings["suspension_threshold"],
-        settings["suspension_enabled"],
-        buffer,
-        settings["lateness_minutes"],
-    )
-    flash("No-show settings saved.", "success")
-    return redirect(url_for("settings"))
-
-
 @app.route("/no-shows")
 @role_required(*MANAGER_ROLES)
 def no_shows():
@@ -1579,12 +1561,6 @@ def api_shift_move():
 
 DEVICE_COOKIE     = "bb_device_token"
 DEVICE_COOKIE_MAX = 60 * 60 * 24 * 365 * 5   # 5 years
-
-
-@app.route("/settings/devices")
-@role_required("admin")
-def devices():
-    return redirect(url_for("settings"))
 
 
 @app.route("/settings/devices/register", methods=["POST"])
@@ -1715,5 +1691,9 @@ def _log_unhandled(e):
 
 
 if __name__ == "__main__":
-    app.run(debug=True, host="0.0.0.0", port=5050)
+    try:
+        _port = int(os.environ.get("PORT", "").strip() or 5050)
+    except ValueError:
+        _port = 5050
+    app.run(debug=True, host="0.0.0.0", port=_port if 1 <= _port <= 65535 else 5050)
 
