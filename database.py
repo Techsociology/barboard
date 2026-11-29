@@ -109,7 +109,8 @@ CREATE TABLE IF NOT EXISTS shifts (
     role_label  TEXT,            -- e.g. Bartender, Barback, MOD
     notes       TEXT,
     created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    original_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL  -- who had it before approved time off freed it
 );
 
 CREATE TABLE IF NOT EXISTS templates (
@@ -217,7 +218,12 @@ CREATE TABLE IF NOT EXISTS writeups (
     -- lateness context (populated for auto-issued late/no-show writeups)
     late_minutes  INTEGER,
     shift_date    TEXT,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    -- draft = auto-detected, awaiting manager review (invisible to staff, never counted)
+    -- issued = confirmed/manual, dismissed = rejected by a manager (kept so detection does not re-create it)
+    status      TEXT NOT NULL DEFAULT 'issued',
+    reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS trusted_devices (
@@ -274,6 +280,17 @@ def init_db():
             conn.execute("ALTER TABLE writeup_settings ADD COLUMN lateness_minutes INTEGER NOT NULL DEFAULT 15")
         # //Drop dead rule_id column from writeups (SQLite >= 3.35)//
         _wu_cols = {r["name"] for r in conn.execute("PRAGMA table_info(writeups)").fetchall()}
+        # //Draft/confirm workflow: existing writeups were already in effect, so they migrate as 'issued'//
+        if "status" not in _wu_cols:
+            conn.execute("ALTER TABLE writeups ADD COLUMN status TEXT NOT NULL DEFAULT 'issued'")
+        if "reviewed_by" not in _wu_cols:
+            conn.execute("ALTER TABLE writeups ADD COLUMN reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
+        if "reviewed_at" not in _wu_cols:
+            conn.execute("ALTER TABLE writeups ADD COLUMN reviewed_at TEXT")
+        # //Approved time off frees upcoming shifts; remember who had them//
+        _shift_cols = {r["name"] for r in conn.execute("PRAGMA table_info(shifts)").fetchall()}
+        if "original_user_id" not in _shift_cols:
+            conn.execute("ALTER TABLE shifts ADD COLUMN original_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
         if "rule_id" in _wu_cols:
             try:
                 conn.execute("ALTER TABLE writeups DROP COLUMN rule_id")
@@ -1705,7 +1722,7 @@ def update_writeup_settings(threshold, enabled, noshow_buffer_minutes=10, latene
 # //Writeups//
 #
 
-def get_writeups(user_id=None, page=1, per_page=50):
+def get_writeups(user_id=None, page=1, per_page=50, status="issued"):
     offset = (max(1, page) - 1) * per_page
     with get_conn() as conn:
         q = """SELECT w.*, u.full_name as staff_name, u.username,
@@ -1713,8 +1730,8 @@ def get_writeups(user_id=None, page=1, per_page=50):
                FROM writeups w
                JOIN users u ON u.id=w.user_id
                JOIN users iss ON iss.id=w.issued_by
-               WHERE 1=1"""
-        params = []
+               WHERE w.status=?"""
+        params = [status]
         if user_id:
             q += " AND w.user_id=?"
             params.append(user_id)
@@ -1725,7 +1742,7 @@ def get_writeups(user_id=None, page=1, per_page=50):
 
 def count_all_writeups(user_id=None):
     with get_conn() as conn:
-        q = "SELECT COUNT(*) as n FROM writeups WHERE 1=1"
+        q = "SELECT COUNT(*) as n FROM writeups WHERE status='issued'"
         params = []
         if user_id:
             q += " AND user_id=?"
@@ -1737,31 +1754,20 @@ def count_all_writeups(user_id=None):
 def count_writeups(user_id):
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT COUNT(*) as n FROM writeups WHERE user_id=?", (user_id,)
+            "SELECT COUNT(*) as n FROM writeups WHERE user_id=? AND status='issued'", (user_id,)
         ).fetchone()
         return row["n"] if row else 0
 
 
-def create_writeup(user_id, issued_by, notes, late_minutes=None, shift_date=None):
-    """
-    Issue a writeup. Returns (writeup_id, suspended: bool).
-
-    Admin accounts can never be written up — enforced here as a hard backstop
-    regardless of caller.
-    """
-    target = get_user_by_id(user_id)
-    if target and target["role"] == "admin":
-        return None, False
-
+def _system_user_id():
+    # //Accountable id stored on auto-detected drafts: the lowest-id admin//
     with get_conn() as conn:
-        cur = conn.execute(
-            "INSERT INTO writeups (user_id, issued_by, notes, late_minutes, shift_date) VALUES (?,?,?,?,?)",
-            (user_id, issued_by, notes or "", late_minutes, shift_date),
-        )
-        conn.commit()
-        writeup_id = cur.lastrowid
+        row = conn.execute("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+    return row["id"] if row else 1
 
-    # //Check suspension threshold//
+
+def _apply_writeup_consequences(user_id):
+    """Run when a writeup takes effect: suspension check plus staff notification. Returns suspended: bool."""
     settings = get_writeup_settings()
     suspended = False
     if settings["suspension_enabled"]:
@@ -1781,13 +1787,117 @@ def create_writeup(user_id, issued_by, notes, late_minutes=None, shift_date=None
         "You have received a writeup. Please speak with your manager.",
         link="/writeups/mine",
     )
+    return suspended
 
-    return writeup_id, suspended
 
-
-def delete_writeup(writeup_id):
+def _notify_managers_of_draft(target, late_minutes, shift_date):
+    name = target["full_name"] if target else "A staff member"
+    what = "no-show" if late_minutes == -1 else f"{late_minutes} min late"
     with get_conn() as conn:
-        conn.execute("DELETE FROM writeups WHERE id=?", (writeup_id,))
+        managers = conn.execute(
+            "SELECT id FROM users WHERE role IN ('admin','manager') AND active=1"
+        ).fetchall()
+    for m in managers:
+        if target and m["id"] == target["id"]:
+            continue
+        create_notification(
+            m["id"],
+            f"Writeup draft for {name} ({what}, {shift_date}) needs your review.",
+            link="/writeups",
+        )
+
+
+def create_writeup(user_id, issued_by, notes, late_minutes=None, shift_date=None, status="issued"):
+    """
+    Create a writeup. Returns (writeup_id, suspended: bool).
+
+    status="issued" takes effect at once: it counts toward suspension and notifies the staff member.
+    status="draft" is for auto-detected events. It is stored only: staff cannot see it, it never
+    counts toward suspension, and nobody but managers is told, until confirm_writeup() is called.
+
+    Admin accounts can never be written up — enforced here as a hard backstop
+    regardless of caller.
+    """
+    target = get_user_by_id(user_id)
+    if target and target["role"] == "admin":
+        return None, False
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO writeups (user_id, issued_by, notes, late_minutes, shift_date, status) VALUES (?,?,?,?,?,?)",
+            (user_id, issued_by, notes or "", late_minutes, shift_date, status),
+        )
+        conn.commit()
+        writeup_id = cur.lastrowid
+
+    if status == "draft":
+        _notify_managers_of_draft(target, late_minutes, shift_date)
+        return writeup_id, False
+
+    return writeup_id, _apply_writeup_consequences(user_id)
+
+
+def get_writeup(writeup_id):
+    with get_conn() as conn:
+        return conn.execute("SELECT * FROM writeups WHERE id=?", (writeup_id,)).fetchone()
+
+
+def get_writeup_drafts():
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT w.*, u.full_name as staff_name, u.username
+               FROM writeups w
+               JOIN users u ON u.id=w.user_id
+               WHERE w.status='draft'
+               ORDER BY w.created_at DESC"""
+        ).fetchall()
+
+
+def count_writeup_drafts():
+    with get_conn() as conn:
+        row = conn.execute("SELECT COUNT(*) as n FROM writeups WHERE status='draft'").fetchone()
+        return row["n"] if row else 0
+
+
+def confirm_writeup(writeup_id, reviewer_id):
+    """
+    Turn a draft into an issued writeup, attributed to the confirming manager.
+    Returns (user_id, suspended), or (None, False) if the writeup is not a draft any more.
+    """
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE writeups SET status='issued', issued_by=?, reviewed_by=?, reviewed_at=datetime('now') "
+            "WHERE id=? AND status='draft'",
+            (reviewer_id, reviewer_id, writeup_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None, False
+        user_id = conn.execute("SELECT user_id FROM writeups WHERE id=?", (writeup_id,)).fetchone()["user_id"]
+    return user_id, _apply_writeup_consequences(user_id)
+
+
+def dismiss_writeup(writeup_id, reviewer_id):
+    """Reject a draft. The row is kept (hidden) so detection does not re-create it. Returns True if dismissed."""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE writeups SET status='dismissed', reviewed_by=?, reviewed_at=datetime('now') "
+            "WHERE id=? AND status='draft'",
+            (reviewer_id, writeup_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def delete_writeup(writeup_id, reviewer_id=None):
+    with get_conn() as conn:
+        # //Auto-detectable rows (late/no-show) are kept as 'dismissed' so detection does not re-create them next minute//
+        conn.execute(
+            "UPDATE writeups SET status='dismissed', reviewed_by=?, reviewed_at=datetime('now') "
+            "WHERE id=? AND late_minutes IS NOT NULL",
+            (reviewer_id, writeup_id),
+        )
+        conn.execute("DELETE FROM writeups WHERE id=? AND late_minutes IS NULL", (writeup_id,))
         conn.commit()
 
 
@@ -1802,12 +1912,12 @@ def unlock_user(user_id):
     )
 
 
-def check_and_issue_lateness_writeup(user_id, clock_in_dt: datetime):
+def check_and_draft_lateness_writeup(user_id, clock_in_dt: datetime):
     """
     Called after a successful clock-in. Finds the scheduled shift for today,
-    calculates how many minutes late the clock-in is, and auto-issues a writeup
-    if late_minutes >= writeup_settings.lateness_minutes (0 = disabled).
-    Returns (late_minutes, writeup_id) or (0, None).
+    calculates how many minutes late the clock-in is, and creates a DRAFT writeup
+    (needs manager confirmation) if late_minutes >= writeup_settings.lateness_minutes
+    (0 = disabled). Returns (late_minutes, writeup_id) or (0, None).
     """
     today = clock_in_dt.date().isoformat()
     with get_conn() as conn:
@@ -1844,10 +1954,11 @@ def check_and_issue_lateness_writeup(user_id, clock_in_dt: datetime):
 
     writeup_id, _ = create_writeup(
         user_id=user_id,
-        issued_by=1,   # system/admin account as auto-issuer
-        notes=f"Auto-issued: clocked in {late_minutes} minute(s) late.",
+        issued_by=_system_user_id(),   # placeholder until a manager confirms; confirm_writeup() replaces it
+        notes=f"Auto-detected: clocked in {late_minutes} minute(s) late.",
         late_minutes=late_minutes,
         shift_date=today,
+        status="draft",
     )
     return late_minutes, writeup_id
 
@@ -1868,7 +1979,8 @@ def get_no_shows(check_date: str = None, buffer_minutes: int = 0):
 
     Each result dict:
         shift           — the shift row dict (includes full_name, username)
-        already_flagged — True if a no-show writeup was already issued
+        already_flagged — True if a no-show writeup record exists (draft, issued or dismissed)
+        writeup_status  — 'draft' / 'issued' / 'dismissed' / None
     """
     if check_date is None:
         check_date = date.today().isoformat()
@@ -1884,6 +1996,11 @@ def get_no_shows(check_date: str = None, buffer_minutes: int = 0):
                WHERE s.day_date >= ? AND s.day_date <= ?
                  AND s.user_id IS NOT NULL
                  AND u.active = 1
+                 AND NOT EXISTS (
+                     SELECT 1 FROM leave_requests lr
+                     WHERE lr.user_id = s.user_id AND lr.status = 'approved'
+                       AND s.day_date BETWEEN lr.date_from AND lr.date_to
+                 )
                ORDER BY s.day_date DESC, s.start_time""",
             (earliest, check_date),
         ).fetchall()
@@ -1921,21 +2038,40 @@ def get_no_shows(check_date: str = None, buffer_minutes: int = 0):
                 continue  # they showed up (late clock-in = lateness writeup, not no-show)
 
             already = conn.execute(
-                """SELECT id FROM writeups
-                   WHERE user_id = ? AND shift_date = ? AND late_minutes = -1""",
+                """SELECT id, status FROM writeups
+                   WHERE user_id = ? AND shift_date = ? AND late_minutes = -1
+                   ORDER BY id DESC LIMIT 1""",
                 (s["user_id"], s["day_date"]),
             ).fetchone()
 
             no_shows.append({
                 "shift": dict(s),
                 "already_flagged": already is not None,
+                "writeup_id": already["id"] if already else None,
+                "writeup_status": already["status"] if already else None,
             })
 
     return no_shows
 
 
 def issue_no_show_writeup(shift_user_id, shift_date, issued_by):
-    """Issue a writeup for a no-show. Uses sentinel late_minutes=-1 to distinguish from lateness."""
+    """
+    Manager-issued no-show writeup, effective at once. Uses sentinel late_minutes=-1 to distinguish from lateness.
+    If the background job already drafted one for this shift, that draft is confirmed instead of duplicated.
+    """
+    with get_conn() as conn:
+        existing = conn.execute(
+            """SELECT id, status FROM writeups
+               WHERE user_id = ? AND shift_date = ? AND late_minutes = -1 AND status IN ('draft','issued')
+               ORDER BY id DESC LIMIT 1""",
+            (shift_user_id, shift_date),
+        ).fetchone()
+    if existing:
+        if existing["status"] == "draft":
+            _, suspended = confirm_writeup(existing["id"], issued_by)
+            return existing["id"], suspended
+        return existing["id"], False
+
     writeup_id, suspended = create_writeup(
         user_id=shift_user_id,
         issued_by=issued_by,
@@ -1946,23 +2082,30 @@ def issue_no_show_writeup(shift_user_id, shift_date, issued_by):
     return writeup_id, suspended
 
 
-def auto_issue_noshow_writeups():
+def auto_draft_noshow_writeups():
     """
     Called by the background thread every minute.
-    For each shift whose end time + noshow_buffer_minutes has passed with no clock-in,
-    automatically issues a no-show writeup if one doesn't already exist.
-    Returns list of (full_name, shift_date) for any writeups issued.
+    For each shift whose start time + noshow_buffer_minutes has passed with no clock-in,
+    creates a DRAFT no-show writeup (needs manager confirmation) if no record exists yet.
+    Returns list of (full_name, shift_date) for any drafts created.
     """
     settings = get_writeup_settings()
     buffer   = settings.get("noshow_buffer_minutes", 10)
     results  = get_no_shows(buffer_minutes=buffer)
-    issued   = []
+    drafted  = []
     for item in results:
         if not item["already_flagged"]:
             s = item["shift"]
-            issue_no_show_writeup(s["user_id"], s["day_date"], issued_by=1)
-            issued.append((s["full_name"], s["day_date"]))
-    return issued
+            create_writeup(
+                user_id=s["user_id"],
+                issued_by=_system_user_id(),
+                notes=f"No-show: did not clock in for shift on {s['day_date']}.",
+                late_minutes=-1,
+                shift_date=s["day_date"],
+                status="draft",
+            )
+            drafted.append((s["full_name"], s["day_date"]))
+    return drafted
 
 
 #
@@ -2083,13 +2226,75 @@ def get_leave_requests(user_id: int = None, status: str = None) -> list:
         return conn.execute(q, params).fetchall()
 
 
+def _free_shifts_for_approved_leave(req):
+    """
+    Approved time off means the person is not working, so their shifts in the leave range that have not
+    started yet become unassigned and a manager has to find cover. Shifts already started or finished are
+    left alone (history, payroll, tips); no-show detection skips them instead (see get_no_shows).
+    Pending swaps on a freed shift are closed. Returns the number of shifts freed.
+    """
+    now = datetime.now()
+    today, now_t = now.date().isoformat(), now.strftime("%H:%M")
+    swap_notices = []
+    with get_conn() as conn:
+        person = conn.execute("SELECT full_name FROM users WHERE id=?", (req["user_id"],)).fetchone()
+        name = person["full_name"] if person else "Staff member"
+        shifts = conn.execute(
+            """SELECT id, notes FROM shifts
+               WHERE user_id=? AND day_date BETWEEN ? AND ?
+                 AND (day_date > ? OR (day_date = ? AND start_time > ?))""",
+            (req["user_id"], req["date_from"], req["date_to"], today, today, now_t),
+        ).fetchall()
+        for s in shifts:
+            note = f"Uncovered: {name} is on approved time off"
+            new_notes = f"{s['notes']} · {note}" if s["notes"] else note
+            conn.execute(
+                "UPDATE shifts SET user_id=NULL, original_user_id=?, notes=? WHERE id=?",
+                (req["user_id"], new_notes, s["id"]),
+            )
+            conn.execute("DELETE FROM shift_fair_tracking WHERE shift_id=?", (s["id"],))
+            for sw in conn.execute(
+                "SELECT id, requester_id, target_id FROM swap_requests "
+                "WHERE status='pending' AND (shift_id=? OR target_shift_id=?)",
+                (s["id"], s["id"]),
+            ).fetchall():
+                conn.execute("UPDATE swap_requests SET status='rejected' WHERE id=?", (sw["id"],))
+                swap_notices += [sw["requester_id"], sw["target_id"]]
+        conn.commit()
+        managers = conn.execute(
+            "SELECT id FROM users WHERE role IN ('admin','manager') AND active=1 AND id<>?",
+            (req["user_id"],),
+        ).fetchall()
+
+    for uid in set(swap_notices):
+        create_notification(
+            uid,
+            "A shift swap request was cancelled because the shift no longer has an owner (time off was approved).",
+            link="/swaps",
+        )
+    if shifts:
+        for m in managers:
+            create_notification(
+                m["id"],
+                f"{name}'s time off was approved — {len(shifts)} upcoming shift(s) now need cover.",
+                link="/schedule",
+            )
+    return len(shifts)
+
+
 def review_leave_request(req_id: int, status: str, reviewed_by: int,
-                         admin_notes: str = "", link: str = "/time-off") -> bool:
+                         admin_notes: str = "", link: str = "/time-off"):
+    """
+    Approve or reject a pending request. Returns None if it cannot be reviewed (not found, already
+    reviewed, or an invalid status), otherwise the number of shifts freed by an approval (0 for a rejection).
+    """
+    if status not in ("approved", "rejected"):
+        return None
     now = datetime.utcnow().isoformat()
     with get_conn() as conn:
         req = conn.execute("SELECT * FROM leave_requests WHERE id=?", (req_id,)).fetchone()
-        if not req:
-            return False
+        if not req or req["status"] != "pending":
+            return None
         conn.execute(
             """UPDATE leave_requests
                SET status=?, reviewed_by=?, reviewed_at=?, admin_notes=?
@@ -2103,7 +2308,7 @@ def review_leave_request(req_id: int, status: str, reviewed_by: int,
         f"Your {req['request_type']} request ({req['date_from']} – {req['date_to']}) was {verb}.",
         link=link,
     )
-    return True
+    return _free_shifts_for_approved_leave(req) if status == "approved" else 0
 
 
 def count_pending_leave_requests() -> int:

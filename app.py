@@ -248,6 +248,9 @@ def inject_globals():
     unread_notifications = 0
     if g.user:
         unread_notifications = db.count_unread_notifications(g.user["id"])
+    pending_writeup_drafts = 0
+    if g.user and g.user["role"] in MANAGER_ROLES:
+        pending_writeup_drafts = db.count_writeup_drafts()
     return dict(
         g_user=g.user,
         day_names=DAY_NAMES,
@@ -256,6 +259,7 @@ def inject_globals():
         max=max,
         enumerate=enumerate,
         unread_notifications=unread_notifications,
+        pending_writeup_drafts=pending_writeup_drafts,
         MANAGER_ROLES=MANAGER_ROLES,
     )
 
@@ -412,13 +416,13 @@ def timeclock():
                     return redirect(url_for("timeclock"))
                 db.clock_in(g.user["id"])
                 flash("Clocked in successfully.", "success")
-                # //Auto-check for lateness writeup//
-                late_mins, wu_id = db.check_and_issue_lateness_writeup(
+                # //Auto-check for lateness: creates a draft for a manager to review, not a writeup//
+                late_mins, wu_id = db.check_and_draft_lateness_writeup(
                     g.user["id"], datetime.now()
                 )
                 if wu_id:
                     flash(
-                        f"⚠ You were {late_mins} minute(s) late — a writeup has been automatically issued.",
+                        f"⚠ You were {late_mins} minute(s) late — this has been flagged for your manager to review.",
                         "warning",
                     )
         elif action == "clock_out":
@@ -1406,11 +1410,13 @@ def writeups():
     page      = request.args.get("page", 1, type=int)
     per_page  = 50
     all_writeups = db.get_writeups(page=page, per_page=per_page)
+    drafts       = db.get_writeup_drafts()
     total        = db.count_all_writeups()
     settings = db.get_writeup_settings()
     return render_template(
         "writeups.html",
         writeups=all_writeups,
+        drafts=drafts,
         settings=settings,
         page=page,
         per_page=per_page,
@@ -1459,9 +1465,57 @@ def new_writeup():
 @app.route("/writeups/<int:writeup_id>/delete", methods=["POST"])
 @role_required("admin")
 def delete_writeup(writeup_id):
-    db.delete_writeup(writeup_id)
+    db.delete_writeup(writeup_id, g.user["id"])
     flash("Writeup removed.", "success")
     return redirect(url_for("writeups"))
+
+
+#
+# //Review auto-detected drafts (lateness / no-show)//
+#
+
+def _review_redirect():
+    # //Whitelisted landing pages only — never an arbitrary URL from the form//
+    return redirect(url_for("no_shows" if request.form.get("from_page") == "no_shows" else "writeups"))
+
+
+def _draft_for_review(writeup_id):
+    """Return the draft if the current user may review it; otherwise flash why and return None."""
+    w = db.get_writeup(writeup_id)
+    if not w or w["status"] != "draft":
+        flash("That draft has already been reviewed.", "warning")
+        return None
+    if w["user_id"] == g.user["id"]:
+        flash("You cannot review a writeup draft about yourself — ask another manager or an admin.", "error")
+        return None
+    return w
+
+
+@app.route("/writeups/<int:writeup_id>/confirm", methods=["POST"])
+@role_required(*MANAGER_ROLES)
+def confirm_writeup(writeup_id):
+    w = _draft_for_review(writeup_id)
+    if w:
+        user_id, suspended = db.confirm_writeup(writeup_id, g.user["id"])
+        if user_id is None:
+            flash("That draft has already been reviewed.", "warning")
+        else:
+            target = db.get_user_by_id(user_id)
+            name = target["full_name"] if target else "Staff member"
+            if suspended:
+                flash(f"Writeup confirmed for {name}. Account has been automatically suspended (threshold reached).", "warning")
+            else:
+                flash(f"Writeup confirmed for {name}.", "success")
+    return _review_redirect()
+
+
+@app.route("/writeups/<int:writeup_id>/dismiss", methods=["POST"])
+@role_required(*MANAGER_ROLES)
+def dismiss_writeup(writeup_id):
+    if _draft_for_review(writeup_id):
+        db.dismiss_writeup(writeup_id, g.user["id"])
+        flash("Draft dismissed. No writeup was issued.", "success")
+    return _review_redirect()
 
 
 #
@@ -1631,9 +1685,14 @@ def time_off():
 def review_time_off(req_id):
     status      = request.form.get("status")
     admin_notes = request.form.get("admin_notes", "").strip()
-    ok = db.review_leave_request(req_id, status, g.user["id"], admin_notes,
-                                  link=url_for("time_off"))
-    flash(f"Request {status}." if ok else "Request not found.", "success" if ok else "error")
+    freed = db.review_leave_request(req_id, status, g.user["id"], admin_notes,
+                                    link=url_for("time_off"))
+    if freed is None:
+        flash("Request not found or already reviewed.", "error")
+    elif freed:
+        flash(f"Request approved. {freed} upcoming shift(s) are now unassigned and need cover — see the schedule.", "warning")
+    else:
+        flash(f"Request {status}.", "success")
     return redirect(url_for("time_off"))
 
 
@@ -1666,15 +1725,15 @@ def save_settings():
 
 
 #
-# //Background: auto-issue no-show writeups//
+# //Background: auto-draft no-show writeups//
 #
 
 def _noshow_background_worker():
-    """Check for no-shows every 60 seconds and auto-issue writeups."""
+    """Check for no-shows every 60 seconds and create draft writeups for manager review."""
     _time.sleep(10)          # brief startup delay — let the app fully init
     while True:
         try:
-            db.auto_issue_noshow_writeups()
+            db.auto_draft_noshow_writeups()
         except Exception:
             logging.exception("no-show background worker failed")
         _time.sleep(60)

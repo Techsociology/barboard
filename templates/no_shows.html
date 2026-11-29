@@ -22,7 +22,7 @@
     <p style="font-size:0.82rem;color:var(--text-muted);margin:0;">
       Flags staff who never clocked in at all for a scheduled shift, once the shift start time
       + configured delay has passed. <strong>Clocking in late is not a no-show</strong> — lateness
-      is handled separately via auto-writeup on clock-in. Writeups are also issued automatically in the background.
+      is handled separately on clock-in. Detected no-shows are saved in the background as <strong>drafts</strong> that a manager confirms or dismisses; nothing is issued automatically.
     </p>
   </div>
 </div>
@@ -59,14 +59,33 @@
           <td>{{ s.start_time }} – {{ s.end_time }}</td>
           <td class="text-muted">{{ s.role_label or '—' }}</td>
           <td>
-            {% if item.already_flagged %}
+            {% if item.writeup_status == 'draft' %}
+            <span class="badge badge--pending">Draft</span>
+            {% elif item.writeup_status == 'dismissed' %}
+            <span class="badge badge--inactive">Dismissed</span>
+            {% elif item.already_flagged %}
             <span class="badge badge--inactive">Writeup issued</span>
             {% else %}
             <span class="badge badge--danger">Never clocked in</span>
             {% endif %}
           </td>
           <td class="actions-cell">
-            {% if not item.already_flagged %}
+            {% if item.writeup_status == 'draft' %}
+            {% if s.user_id == g_user.id %}
+            <span class="text-muted" style="font-size:0.82rem;">Another manager must review</span>
+            {% else %}
+            <form method="post" action="{{ url_for('confirm_writeup', writeup_id=item.writeup_id) }}" style="display:inline"
+                  onsubmit="return confirm('Confirm the no-show writeup for {{ s.full_name }} on {{ s.day_date }}? It becomes official and the staff member is notified.')">
+              <input type="hidden" name="from_page" value="no_shows">
+              <button type="submit" class="btn btn-xs btn-danger">Confirm</button>
+            </form>
+            <form method="post" action="{{ url_for('dismiss_writeup', writeup_id=item.writeup_id) }}" style="display:inline"
+                  onsubmit="return confirm('Dismiss this draft? No writeup will be issued.')">
+              <input type="hidden" name="from_page" value="no_shows">
+              <button type="submit" class="btn btn-xs btn-ghost">Dismiss</button>
+            </form>
+            {% endif %}
+            {% elif not item.already_flagged %}
             <form method="post" action="{{ url_for('flag_no_show') }}"
                   onsubmit="return confirm('Issue a no-show writeup for {{ s.full_name }} on {{ s.day_date }}?')">
               <input type="hidden" name="user_id" value="{{ s.user_id }}">

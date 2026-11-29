@@ -152,6 +152,19 @@
     </div>
     {% endif %}
 
+    <!-- Writeup drafts (auto-detected lateness / no-shows awaiting a manager) -->
+    {% if pending_writeup_drafts > 0 %}
+    <div class="panel panel--alert">
+      <div class="panel-header">
+        <h2 class="panel-title">✍️ Writeup Drafts Awaiting Review ({{ pending_writeup_drafts }})</h2>
+        <a href="{{ url_for('writeups') }}" class="btn btn-sm btn-accent">Review →</a>
+      </div>
+      <div class="panel-body">
+        <p>{{ pending_writeup_drafts }} auto-detected lateness / no-show draft{{ 's' if pending_writeup_drafts != 1 else '' }} waiting for you to confirm or dismiss. Nothing is issued to staff until you do.</p>
+      </div>
+    </div>
+    {% endif %}
+
     <!-- Pending Requests -->
     {% if mgr_data.pending_request_count > 0 %}
     <div class="panel panel--alert">

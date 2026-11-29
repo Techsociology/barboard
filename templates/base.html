@@ -66,6 +66,9 @@
   </a>
   <a href="{{ url_for('writeups') }}" class="nav-link {% if request.endpoint in ('writeups','new_writeup') %}active{% endif %}">
     <span class="nav-icon">📝</span> Writeups
+    {% if pending_writeup_drafts > 0 %}
+    <span class="notif-badge">{{ pending_writeup_drafts }}</span>
+    {% endif %}
   </a>
   <a href="{{ url_for('no_shows') }}" class="nav-link {% if request.endpoint == 'no_shows' %}active{% endif %}">
     <span class="nav-icon">🚫</span> No-Shows

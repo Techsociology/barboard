@@ -13,6 +13,68 @@
 </div>
 {% endif %}
 
+<!-- ── Pending drafts (auto-detected, need a manager) ── -->
+{% if drafts %}
+<div class="panel" style="border-color:var(--warning);">
+  <div class="panel-header">
+    <h2 class="panel-title">✍️ Drafts awaiting review ({{ drafts | length }})</h2>
+  </div>
+  <div class="panel-body">
+    <p style="font-size:0.85rem;color:var(--text-muted);margin:0 0 1rem;">
+      Detected automatically. A draft is <strong>not visible to staff</strong>, does <strong>not count</strong>
+      toward suspension, and the staff member is not notified until you confirm it. Check for approved time off,
+      swaps or clock-in problems first.
+    </p>
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Detected</th>
+          <th>Staff Member</th>
+          <th>What happened</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for d in drafts %}
+        <tr>
+          <td class="text-muted">{{ d.created_at[:10] }}</td>
+          <td>
+            <strong>{{ d.staff_name }}</strong>
+            <div style="font-size:0.78rem;color:var(--text-muted);">{{ d.username }}</div>
+          </td>
+          <td>
+            {% if d.late_minutes == -1 %}
+            <span class="badge badge--danger">No-show</span>
+            {% elif d.late_minutes and d.late_minutes > 0 %}
+            <span class="badge badge--pending">{{ d.late_minutes }}min late</span>
+            {% endif %}
+            {% if d.shift_date %}<span class="text-muted" style="font-size:0.8rem;"> on {{ d.shift_date }}</span>{% endif %}
+            {% if d.notes %}
+            <div style="font-size:0.85rem;color:var(--text-muted);margin-top:0.2rem;">{{ d.notes }}</div>
+            {% endif %}
+          </td>
+          <td class="actions-cell">
+            {% if d.user_id == g_user.id %}
+            <span class="text-muted" style="font-size:0.82rem;">Another manager must review</span>
+            {% else %}
+            <form method="post" action="{{ url_for('confirm_writeup', writeup_id=d.id) }}" style="display:inline"
+                  onsubmit="return confirm('Confirm this writeup for {{ d.staff_name }}? It becomes official and the staff member is notified.')">
+              <button type="submit" class="btn btn-xs btn-danger">Confirm</button>
+            </form>
+            <form method="post" action="{{ url_for('dismiss_writeup', writeup_id=d.id) }}" style="display:inline"
+                  onsubmit="return confirm('Dismiss this draft? No writeup will be issued.')">
+              <button type="submit" class="btn btn-xs btn-ghost">Dismiss</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
 <!-- ── Writeups list ── -->
 <div class="panel">
   <div class="panel-header">
