@@ -40,7 +40,9 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Open `http://localhost:5050` — default login is `admin` / `admin123`, change it immediately.
+Open `http://localhost:5050` on the computer running BarBoard. The first time, you are asked to create the owner account (name, username, password); that account is an admin and is logged in straight away. There is no default login.
+
+> First-time setup only works from the computer running BarBoard (`localhost`), so nobody else on the network can claim the owner account first. For a headless server, set `ALLOW_REMOTE_SETUP=1` for the first run, create the account, then remove it. Databases created by older versions keep their existing accounts.
 
 > `python app.py` is the development entry point: it runs in Flask debug mode and listens on all network interfaces. For everyday use on a shared network, run the packaged build (it serves through Waitress, without debug mode).
 
@@ -76,7 +78,7 @@ The database in use is shown in the console banner, in `barboard.log`.
 
 **Backup** — copy `barboard.db` anywhere safe.
 **Restore** — replace the file and restart.
-**Wipe** — delete the file; a fresh database is created on next startup.
+**Wipe** — delete the file; a fresh database is created on next startup and you will be asked to set up the owner account again.
 
 > `barboard.db` and `.secret_key` are in `.gitignore` and should never be committed.
 
@@ -117,6 +119,7 @@ cp dist/BarBoard /mnt/c/Users/YourName/Desktop/
 | `SECRET_KEY` | Auto-generated `.secret_key` file | Set to keep sessions across restarts |
 | `PORT` | `5050` | Listening port (invalid values fall back to `5050`) |
 | `FORCE_HTTPS` | `0` | Set `1` when behind an HTTPS proxy |
+| `ALLOW_REMOTE_SETUP` | `0` | Set `1` to allow first-time owner setup from another computer (default: localhost only) |
 | `BARBOARD_DB` | — | Exact path of the database file (key and log go in the same folder) |
 
 ---

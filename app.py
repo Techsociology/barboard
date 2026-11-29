@@ -218,6 +218,67 @@ def role_required(*roles):
     return decorator
 
 
+# //First run: until the owner account exists, every page sends you to /setup//
+_setup_done = False
+
+
+@app.before_request
+def require_setup():
+    global _setup_done
+    if _setup_done:
+        return None
+    if db.has_users():
+        _setup_done = True
+        return None
+    if request.endpoint in ("setup", "static"):
+        return None
+    return redirect(url_for("setup"))
+
+
+def _setup_allowed_here() -> bool:
+    """Setup creates the owner, so only the computer running BarBoard may do it (the app listens on the LAN)."""
+    if os.environ.get("ALLOW_REMOTE_SETUP", "").strip() == "1":
+        return True
+    return request.remote_addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+
+@app.route("/setup", methods=["GET", "POST"])
+@limiter.limit("10 per minute")
+def setup():
+    global _setup_done
+    if db.has_users():
+        _setup_done = True
+        return redirect(url_for("login"))
+    if not _setup_allowed_here():
+        return render_template("setup.html", blocked=True, error=None, form={}), 403
+    error = None
+    form = {}
+    if request.method == "POST":
+        full_name = request.form.get("full_name", "").strip()
+        username  = request.form.get("username", "").strip()
+        password  = request.form.get("password", "")
+        confirm   = request.form.get("confirm_password", "")
+        form = {"full_name": full_name, "username": username}
+        if not full_name or not username or not password:
+            error = "Name, username and password are required."
+        elif len(password) < 6:
+            error = "Password must be at least 6 characters."
+        elif password != confirm:
+            error = "Passwords do not match."
+        else:
+            new_id = db.create_first_admin(username, password, full_name)
+            if new_id is None:       # someone else finished setup first
+                _setup_done = True
+                return redirect(url_for("login"))
+            _setup_done = True
+            session.clear()
+            session.permanent = True
+            session["user_id"] = new_id
+            flash(f"Welcome to BarBoard, {full_name}! Your owner account is ready.", "success")
+            return redirect(url_for("dashboard"))
+    return render_template("setup.html", blocked=False, error=error, form=form)
+
+
 @app.before_request
 def load_user():
     g.user = db.get_user_by_id(session["user_id"]) if "user_id" in session else None

@@ -284,13 +284,6 @@ CREATE TABLE IF NOT EXISTS leave_requests (
 def init_db():
     with get_conn() as conn:
         conn.executescript(SCHEMA)
-        # //Seed default admin if not present//
-        row = conn.execute("SELECT id FROM users WHERE username='admin'").fetchone()
-        if not row:
-            conn.execute(
-                "INSERT INTO users (username, password, full_name, role) VALUES (?,?,?,?)",
-                ("admin", hash_password("admin123"), "Administrator", "admin"),
-            )
         # //Seed writeup settings row if missing//
         conn.execute(
             "INSERT OR IGNORE INTO writeup_settings (id, suspension_threshold, suspension_enabled, noshow_buffer_minutes, lateness_minutes) VALUES (1, 3, 1, 10, 15)"
@@ -392,6 +385,27 @@ def count_admins():
             "SELECT COUNT(*) FROM users WHERE role='admin' AND active=1"
         ).fetchone()
         return row[0] if row else 0
+
+
+def has_users() -> bool:
+    with get_conn() as conn:
+        return conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
+
+
+def create_first_admin(username, password, full_name):
+    """
+    First-run setup: create the owner account, but only if the users table is still empty.
+    The check and the insert are one statement, so two simultaneous setups cannot both win.
+    Returns the new user id, or None if an account already exists.
+    """
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO users (username, password, full_name, role) "
+            "SELECT ?,?,?,'admin' WHERE NOT EXISTS (SELECT 1 FROM users)",
+            (username, hash_password(password), full_name),
+        )
+        conn.commit()
+        return cur.lastrowid if cur.rowcount == 1 else None
 
 
 def create_user(username, password, full_name, role, email="", phone="", pin="", hourly_rate=0.0):
