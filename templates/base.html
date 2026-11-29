@@ -7,6 +7,10 @@
   <!-- //Fonts loaded from static/fonts — no CDN required// -->
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 <meta name="csrf-token" content="{{ csrf_token() }}">
+<script>
+  /* // Apply the saved sidebar state before first paint so the page does not jump // */
+  try { if (localStorage.getItem('sidebarCollapsed') === '1') document.documentElement.classList.add('sb-collapsed'); } catch (e) {}
+</script>
 </head>
 <body>
 
@@ -23,72 +27,76 @@
 
   <div class="nav-section-label">Main</div>
   <a href="{{ url_for('dashboard') }}" class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}">
-    <span class="nav-icon">⌂</span> Dashboard
+    <span class="nav-icon">⌂</span> <span class="nav-text">Dashboard</span>
   </a>
   <a href="{{ url_for('timeclock') }}" class="nav-link {% if request.endpoint in ('timeclock',) %}active{% endif %}">
-    <span class="nav-icon">⏱</span> Time Clock
+    <span class="nav-icon">⏱</span> <span class="nav-text">Time Clock</span>
   </a>
   <a href="{{ url_for('schedule') }}" class="nav-link {% if request.endpoint in ('schedule','add_shift','edit_shift') %}active{% endif %}">
-    <span class="nav-icon">📅</span> Schedule
+    <span class="nav-icon">📅</span> <span class="nav-text">Schedule</span>
   </a>
   <a href="{{ url_for('availability') }}" class="nav-link {% if request.endpoint == 'availability' %}active{% endif %}">
-    <span class="nav-icon">✋</span> Availability
+    <span class="nav-icon">✋</span> <span class="nav-text">Availability</span>
   </a>
   <a href="{{ url_for('swaps') }}" class="nav-link {% if request.endpoint in ('swaps','new_swap') %}active{% endif %}">
-    <span class="nav-icon">🔄</span> Shift Swaps
+    <span class="nav-icon">🔄</span> <span class="nav-text">Shift Swaps</span>
   </a>
   <a href="{{ url_for('time_off') }}" class="nav-link {% if request.endpoint in ('time_off',) %}active{% endif %}">
-    <span class="nav-icon">🏖</span> Time-off Requests
+    <span class="nav-icon">🏖</span> <span class="nav-text">Time-off Requests</span>
   </a>
   <a href="{{ url_for('notifications') }}" class="nav-link {% if request.endpoint == 'notifications' %}active{% endif %}">
-    <span class="nav-icon">🔔</span> Notifications
+    <span class="nav-icon">🔔</span> <span class="nav-text">Notifications</span>
     {% if unread_notifications > 0 %}
     <span class="notif-badge">{{ unread_notifications }}</span>
     {% endif %}
   </a>
   <a href="{{ url_for('my_writeups') }}" class="nav-link {% if request.endpoint == 'my_writeups' %}active{% endif %}">
-    <span class="nav-icon">📝</span> My Writeups
+    <span class="nav-icon">📝</span> <span class="nav-text">My Writeups</span>
   </a>
   <a href="{{ url_for('tips') }}" class="nav-link {% if request.endpoint in ('tips','tip_detail','new_tip') %}active{% endif %}">
-    <span class="nav-icon">💰</span> Tip Pool
+    <span class="nav-icon">💰</span> <span class="nav-text">Tip Pool</span>
   </a>
 
   {% if g_user.role in MANAGER_ROLES %}
   <div class="nav-section-label">Management</div>
   <a href="{{ url_for('timeclock_admin') }}" class="nav-link {% if request.endpoint == 'timeclock_admin' %}active{% endif %}">
-    <span class="nav-icon">🕐</span> Time Records
+    <span class="nav-icon">🕐</span> <span class="nav-text">Time Records</span>
   </a>
   <a href="{{ url_for('templates') }}" class="nav-link {% if request.endpoint in ('templates','new_template','edit_template') %}active{% endif %}">
-    <span class="nav-icon">📋</span> Templates
+    <span class="nav-icon">📋</span> <span class="nav-text">Templates</span>
   </a>
   <a href="{{ url_for('reports') }}" class="nav-link {% if request.endpoint in ('reports','hours_summary') %}active{% endif %}">
-    <span class="nav-icon">📊</span> Reports
+    <span class="nav-icon">📊</span> <span class="nav-text">Reports</span>
   </a>
   <a href="{{ url_for('writeups') }}" class="nav-link {% if request.endpoint in ('writeups','new_writeup') %}active{% endif %}">
-    <span class="nav-icon">📝</span> Writeups
+    <span class="nav-icon">📝</span> <span class="nav-text">Writeups</span>
     {% if pending_writeup_drafts > 0 %}
     <span class="notif-badge">{{ pending_writeup_drafts }}</span>
     {% endif %}
   </a>
   <a href="{{ url_for('no_shows') }}" class="nav-link {% if request.endpoint == 'no_shows' %}active{% endif %}">
-    <span class="nav-icon">🚫</span> No-Shows
+    <span class="nav-icon">🚫</span> <span class="nav-text">No-Shows</span>
   </a>
   <a href="{{ url_for('time_off') }}" class="nav-link {% if request.endpoint == 'time_off' %}active{% endif %}">
-    <span class="nav-icon">🏖</span> Time-off Review
+    <span class="nav-icon">🏖</span> <span class="nav-text">Time-off Review</span>
   </a>
   {% endif %}
 
   {% if g_user.role == 'admin' %}
   <div class="nav-section-label">Admin</div>
   <a href="{{ url_for('users') }}" class="nav-link {% if request.endpoint in ('users','new_user','edit_user') %}active{% endif %}">
-    <span class="nav-icon">👥</span> Staff Accounts
+    <span class="nav-icon">👥</span> <span class="nav-text">Staff Accounts</span>
   </a>
   <a href="{{ url_for('settings') }}" class="nav-link {% if request.endpoint == 'settings' %}active{% endif %}">
-    <span class="nav-icon">⚙</span> Settings
+    <span class="nav-icon">⚙</span> <span class="nav-text">Settings</span>
   </a>
   {% endif %}
 
   <div class="sidebar-spacer"></div>
+
+  <button class="sidebar-collapse" id="sidebarCollapse" type="button" aria-pressed="false" aria-label="Collapse sidebar" title="Collapse sidebar">
+    <span class="nav-icon sc-icon">«</span> <span class="nav-text">Collapse</span>
+  </button>
 
   <div class="sidebar-footer">
     <button class="user-chip" id="accountMenuBtn" type="button" aria-haspopup="true" aria-expanded="false">

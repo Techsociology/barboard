@@ -27,6 +27,38 @@
 
 
 /* ---------------------------------------------------------------
+   Collapsible sidebar (desktop): icons only, remembered per browser
+   --------------------------------------------------------------- */
+(function () {
+  const btn = document.getElementById('sidebarCollapse');
+  const sidebar = document.getElementById('sidebar');
+  if (!btn || !sidebar) return;
+  const root = document.documentElement;
+
+  function apply(collapsed) {
+    root.classList.toggle('sb-collapsed', collapsed);
+    btn.setAttribute('aria-pressed', collapsed ? 'true' : 'false');
+    const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+    btn.setAttribute('aria-label', label);
+    // // Names are hidden when collapsed, so show them as tooltips instead //
+    sidebar.querySelectorAll('.nav-link').forEach(a => {
+      const t = a.querySelector('.nav-text');
+      if (collapsed && t) a.title = t.textContent.trim(); else a.removeAttribute('title');
+    });
+    btn.title = label;
+  }
+
+  apply(root.classList.contains('sb-collapsed'));
+
+  btn.addEventListener('click', () => {
+    const collapsed = !root.classList.contains('sb-collapsed');
+    apply(collapsed);
+    try { localStorage.setItem('sidebarCollapsed', collapsed ? '1' : '0'); } catch (e) {}
+  });
+})();
+
+
+/* ---------------------------------------------------------------
    Flash message auto-dismiss (after 5 seconds)
    --------------------------------------------------------------- */
 (function () {

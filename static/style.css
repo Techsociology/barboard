@@ -1212,6 +1212,59 @@ select.field-input {
   margin-bottom: 1rem;
 }
 /* ---------------------------------------------------------------
+   Collapsible sidebar (desktop): icons only
+   --------------------------------------------------------------- */
+.sidebar { transition: width 0.2s ease; }
+.page-wrapper { transition: margin-left 0.2s ease; }
+
+.sidebar-collapse {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.55rem 1rem;
+  background: none;
+  border: none;
+  border-left: 3px solid transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s;
+}
+.sidebar-collapse:hover { background: var(--bg-3); color: var(--text); }
+
+@media (min-width: 901px) {
+  .sb-collapsed { --sidebar-w: 68px; }
+  .sb-collapsed .sidebar { overflow-x: hidden; }
+  .sb-collapsed .logo-text,
+  .sb-collapsed .nav-text,
+  .sb-collapsed .user-chip-info,
+  .sb-collapsed .user-chip-caret { display: none; }
+  .sb-collapsed .sidebar-header { justify-content: center; padding: 1.25rem 0; }
+  .sb-collapsed .nav-section-label { font-size: 0; height: 1px; padding: 0; margin: 0.6rem 1rem; background: var(--border); }
+  .sb-collapsed .nav-link,
+  .sb-collapsed .sidebar-collapse { justify-content: center; padding: 0.55rem 0; gap: 0; position: relative; }
+  .sb-collapsed .nav-icon { width: auto; font-size: 1.05rem; }
+  .sb-collapsed .sc-icon { transform: scaleX(-1); }   /* « becomes » */
+  .sb-collapsed .notif-badge {
+    position: absolute; top: 2px; left: 34px; margin: 0;
+    min-width: 1rem; height: 1rem; padding: 0 0.25rem; font-size: 0.6rem;
+  }
+  .sb-collapsed .sidebar-footer { padding: 0.75rem 0; }
+  .sb-collapsed .user-chip { justify-content: center; margin: 0; padding: 0.4rem 0; }
+  /* // the account menu is wider than the rail, so float it beside the sidebar // */
+  .sb-collapsed .account-menu {
+    position: fixed; left: calc(var(--sidebar-w) + 8px); right: auto; bottom: 0.75rem; width: 190px;
+    background: var(--bg-3);   /* // --surface is not defined anywhere, so set a real colour here // */
+  }
+}
+@media (max-width: 900px) {
+  .sidebar-collapse { display: none; }
+}
+
+/* ---------------------------------------------------------------
    Responsive
    --------------------------------------------------------------- */
 @media (max-width: 900px) {
