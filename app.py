@@ -45,22 +45,8 @@ import database as db
 #
 
 def _data_dir() -> str:
-    """
-    Return the writable directory for persistent files (DB, secret key).
-
-    Priority:
-      1. BARBOARD_DATA env var — explicit override
-      2. Frozen exe — same folder as the exe (not sys._MEIPASS which is a temp dir)
-      3. Dev run — project folder (next to app.py)
-    """
-    override = os.environ.get("BARBOARD_DATA", "").strip()
-    if override:
-        os.makedirs(override, exist_ok=True)
-        return override
-    if getattr(sys, "frozen", False):
-        # //sys.executable is the actual .exe; its folder is writable//
-        return os.path.dirname(os.path.abspath(sys.executable))
-    return os.path.dirname(os.path.abspath(__file__))
+    """Writable folder for persistent files (DB, secret key, log) — see db.get_data_dir()."""
+    return db.get_data_dir()
 
 
 def resource_path(relative):
@@ -104,6 +90,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
 )
+logging.info("Data folder: %s | database: %s", _data_dir(), db.DB_PATH)
+if db.stray_db_warning():
+    logging.warning(db.stray_db_warning())
 
 #
 # //Production / internet-facing security//
@@ -1754,5 +1743,6 @@ if __name__ == "__main__":
         _port = int(os.environ.get("PORT", "").strip() or 5050)
     except ValueError:
         _port = 5050
+    print(f"Data: {db.DB_PATH}")
     app.run(debug=True, host="0.0.0.0", port=_port if 1 <= _port <= 65535 else 5050)
 

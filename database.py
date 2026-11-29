@@ -18,22 +18,52 @@ import json
 # //Connection helper//
 #
 
+def get_data_dir() -> str:
+    """
+    The one folder that holds barboard.db, .secret_key and barboard.log.
+    app.py uses this too, so the three files can never end up in different places.
+
+    Priority:
+      1. BARBOARD_DB   — exact DB file; the key and log go in the same folder (opt-in, never set by an installer)
+      2. Installed exe (Uninstall.exe sits next to it) — %APPDATA%\\BarBoard, however it was launched
+      3. Portable exe  — the exe's folder (never sys._MEIPASS, which is a temp dir)
+      4. Dev run       — the project folder
+    """
+    env_db = os.environ.get("BARBOARD_DB", "").strip()
+    if env_db:
+        return os.path.dirname(os.path.abspath(env_db))
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        appdata = os.environ.get("APPDATA", "").strip()
+        # //The installer puts Uninstall.exe beside the exe; Program Files is not writable for normal users//
+        if appdata and os.path.exists(os.path.join(exe_dir, "Uninstall.exe")):
+            path = os.path.join(appdata, "BarBoard")
+            os.makedirs(path, exist_ok=True)
+            return path
+        return exe_dir
+    return os.path.dirname(os.path.abspath(__file__))
+
+
 def _get_db_path() -> str:
-    # //Explicit DB path override//
     env_db = os.environ.get("BARBOARD_DB", "").strip()
     if env_db:
         return env_db
-    # //Use data dir override if set (matches app.py _data_dir logic)//
-    data_dir = os.environ.get("BARBOARD_DATA", "").strip()
-    if data_dir:
-        os.makedirs(data_dir, exist_ok=True)
-        return os.path.join(data_dir, "barboard.db")
-    # //Frozen exe — store next to exe, not in temp extraction dir//
-    if getattr(sys, "frozen", False):
-        return os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "barboard.db")
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "barboard.db")
+    return os.path.join(get_data_dir(), "barboard.db")
 
 DB_PATH = _get_db_path()
+
+
+def stray_db_warning():
+    """
+    Frozen exe only: a barboard.db next to the exe that is NOT the one in use. Returns a message or None.
+    Data is never merged or moved automatically; this just stops it from being a silent second database.
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    stray = os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "barboard.db")
+    if os.path.exists(stray) and os.path.abspath(stray) != os.path.abspath(DB_PATH):
+        return f"Another database exists at {stray} and is NOT in use. BarBoard is using {DB_PATH}"
+    return None
 
 
 def get_conn():

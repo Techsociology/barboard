@@ -43,7 +43,8 @@ Section "Install"
     File "dist\${APP_EXE}"
 
     ; Create data directory in %APPDATA% — writable without admin rights
-    ; DB and .secret_key are stored here
+    ; DB, .secret_key and barboard.log are stored here. The exe finds it by itself (it sees
+    ; Uninstall.exe next to it), so no environment variable is needed.
     CreateDirectory "${DATA_DIR}"
 
     ; Write uninstaller
@@ -58,24 +59,25 @@ Section "Install"
     WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoModify"       1
     WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair"       1
 
-    ; Shortcuts — pass BARBOARD_DATA so DB and secret key go to %APPDATA%\BarBoard
+    ; Shortcuts
     ; Start Menu
     CreateDirectory "$SMPROGRAMS\${APP_NAME}"
     CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" \
         "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL \
         "" "BarBoard Staff Manager"
     SetShellVarContext current
-    ; Write env var into shortcut via registry so the process inherits it
-    WriteRegStr HKCU "Environment" "BARBOARD_DATA" "${DATA_DIR}"
+    ; One-time cleanup: older versions wrote a permanent BARBOARD_DATA user variable that leaked into
+    ; every other run of BarBoard on this PC. Once removed it is gone, so this never fires again.
+    ReadRegStr $0 HKCU "Environment" "BARBOARD_DATA"
+    StrCmp $0 "" +3 0
+        DeleteRegValue HKCU "Environment" "BARBOARD_DATA"
+        SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
     CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
 
     ; Desktop shortcut
     CreateShortCut "$DESKTOP\${APP_NAME}.lnk" \
         "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL \
         "" "BarBoard Staff Manager"
-
-    ; Notify Windows of the env var change
-    SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
 SectionEnd
 
 ;--------------------------------
@@ -90,10 +92,6 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk"
     RMDir  "$SMPROGRAMS\${APP_NAME}"
     Delete "$DESKTOP\${APP_NAME}.lnk"
-
-    ; Remove the env var
-    DeleteRegValue HKCU "Environment" "BARBOARD_DATA"
-    SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
     DeleteRegKey HKLM "${UNINSTALL_KEY}"
 

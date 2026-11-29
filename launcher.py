@@ -104,6 +104,7 @@ def main():
 
     try:
         from app import app
+        from database import DB_PATH, stray_db_warning
         from waitress import serve
 
         local_ip = get_local_ip()
@@ -112,6 +113,9 @@ def main():
         print("=" * 56)
         print(f"  Local:    {URL}")
         print(f"  Network:  http://{local_ip}:{PORT}")
+        print(f"  Data:     {DB_PATH}")
+        if stray_db_warning():
+            print(f"  WARNING:  {stray_db_warning()}")
         print("  Press Ctrl+C to stop the server.")
         print("=" * 56)
 

@@ -61,11 +61,18 @@ Everything is stored in a single SQLite file — `barboard.db`, created automati
 | How you run it | Where the DB lives |
 |---|---|
 | `python app.py` | Next to `app.py` in the project folder |
-| Windows `.exe` (run directly) | Same folder as `BarBoard.exe` |
-| Windows (installed via Setup.exe) | `%APPDATA%\BarBoard\barboard.db` |
+| Windows `.exe` run directly (portable, not installed) | Same folder as `BarBoard.exe` |
+| Windows, installed via Setup.exe | `%APPDATA%\BarBoard\barboard.db` — however you start it (Start Menu, Desktop, or the exe itself) |
 | Linux binary | Same folder as the `BarBoard` binary |
-| `BARBOARD_DATA` env var set | `<BARBOARD_DATA>/barboard.db` |
 | `BARBOARD_DB` env var set | Exactly the path you set |
+
+`barboard.db`, `.secret_key` and `barboard.log` always live together in the same folder.
+
+BarBoard prints the database it is using when it starts (console banner, and `barboard.log`). If an installed `BarBoard.exe` finds another `barboard.db` next to itself, it says so and keeps using the `%APPDATA%` one. It never merges or moves databases by itself — to keep the other one, copy it over the one in use while BarBoard is stopped.
+
+> `BARBOARD_DATA` is no longer used. If an old installer left it on your PC, the new installer removes it once; to remove it by hand: `[Environment]::SetEnvironmentVariable("BARBOARD_DATA", $null, "User")`.
+
+The database in use is shown in the console banner, in `barboard.log`.
 
 **Backup** — copy `barboard.db` anywhere safe.
 **Restore** — replace the file and restart.
@@ -110,7 +117,7 @@ cp dist/BarBoard /mnt/c/Users/YourName/Desktop/
 | `SECRET_KEY` | Auto-generated `.secret_key` file | Set to keep sessions across restarts |
 | `PORT` | `5050` | Listening port (invalid values fall back to `5050`) |
 | `FORCE_HTTPS` | `0` | Set `1` when behind an HTTPS proxy |
-| `BARBOARD_DATA` | — | Folder that holds `barboard.db` (ignored if `BARBOARD_DB` is set) |
+| `BARBOARD_DB` | — | Exact path of the database file (key and log go in the same folder) |
 
 ---
 
