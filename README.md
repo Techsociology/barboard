@@ -84,6 +84,22 @@ The database in use is shown in the console banner, in `barboard.log`.
 
 ---
 
+### Forgot the owner password?
+
+There is no email reset, so recovery is a command you run in a terminal on the computer that holds the data. It only works for **admin** accounts.
+
+| How you run it | Command |
+|---|---|
+| `python app.py` | `python app.py --reset-password` |
+| Portable exe | `BarBoard.exe --reset-password` (from the exe's folder) |
+| Installed | `& "C:\Program Files\BarBoard\BarBoard.exe" --reset-password` |
+
+1. The terminal asks for the **admin username**. Staff and manager accounts are refused.
+2. A one-use page opens in your browser showing that username (not editable) with *New password* and *Confirm new password*.
+3. After you submit, the page closes and the command exits. It also lifts a failed-login lockout and re-activates the account if it was suspended. Your data is not touched.
+
+The page is served on `127.0.0.1` only, on a random port behind a secret one-time link, so other computers on the network cannot reach it. It expires after 10 minutes. It is exposed to the network **only** if you ask for it in the command: `--reset-password --host 0.0.0.0` (it prints a warning and the link). Other options: `--port N`, `--no-browser` (just print the link). It uses the same database as that launch mode and prints the path first.
+
 ## Building from Source
 
 ### Windows

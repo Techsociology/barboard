@@ -83,6 +83,11 @@ def check_dependencies():
 
 
 def main():
+    # // `BarBoard.exe --reset-password` is a recovery command, not a server start //
+    if "--reset-password" in sys.argv:
+        import cli
+        sys.exit(cli.main(sys.argv[1:]))
+
     # //When frozen: chdir to the exe's folder (not _MEIPASS which is a temp dir)//
     # //When dev: chdir to the script's folder//
     if getattr(sys, "frozen", False):

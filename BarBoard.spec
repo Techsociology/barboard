@@ -12,6 +12,7 @@ a = Analysis(
         ('static', 'static'),
     ],
     hiddenimports=[
+        'cli',   # // imported inside launcher.main() for --reset-password //
         'flask_talisman',
         'flask_limiter',
         'flask_limiter.util',

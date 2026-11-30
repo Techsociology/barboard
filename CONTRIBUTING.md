@@ -17,6 +17,7 @@ python app.py
 app.py          Flask routes and app config
 database.py     All DB access (no ORM — plain sqlite3)
 launcher.py     Entry point for the packaged builds (Waitress, opens the browser)
+cli.py          Command-line recovery tools (`--reset-password`); runs without starting the server
 static/         CSS and JS
 templates/      Jinja2 HTML templates
 images/         README screenshots

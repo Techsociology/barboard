@@ -15,6 +15,11 @@ import logging
 from datetime import date, datetime, timedelta
 from functools import wraps
 
+# // Password recovery runs here, before Flask loads and before anything touches the database //
+if __name__ == "__main__" and "--reset-password" in sys.argv:
+    import cli
+    sys.exit(cli.main(sys.argv[1:]))
+
 from flask import (
     Flask, render_template, request, redirect, url_for,
     session, flash, Response, jsonify, g, make_response,
