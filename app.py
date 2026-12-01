@@ -494,12 +494,13 @@ def timeclock():
     filter_start = request.args.get("from", (date.today() - timedelta(days=30)).isoformat())
     filter_end   = request.args.get("to", date.today().isoformat())
     records = db.get_time_records(user_id=g.user["id"], start_date=filter_start, end_date=filter_end)
+    ot_map  = db.overtime_by_record(filter_start, filter_end, user_id=g.user["id"])
     records_with_hours = [
         (r,
          db.calc_hours(r) if r["clock_out"] else None,
          db.calc_punctuality(r),
          db.calc_clock_out_punctuality(r),
-         db.calc_daily_ot(r))
+         ot_map.get(r["id"], 0.0))
         for r in records
     ]
     open_record = db.get_open_record(g.user["id"])
@@ -519,12 +520,13 @@ def timeclock_admin():
     end_date   = request.args.get("end_date",   date.today().isoformat())
     user_id    = request.args.get("user_id", type=int)
     records    = db.get_time_records(user_id=user_id, start_date=start_date, end_date=end_date)
+    ot_map     = db.overtime_by_record(start_date, end_date, user_id=user_id)
     records_with_hours = [
         (r,
          db.calc_hours(r) if r["clock_out"] else None,
          db.calc_punctuality(r),
          db.calc_clock_out_punctuality(r),
-         db.calc_daily_ot(r))
+         ot_map.get(r["id"], 0.0))
         for r in records
     ]
     users      = db.get_all_users()
@@ -693,8 +695,9 @@ def add_shift():
         new_h = ((eh * 60 + em) - (sh * 60 + sm)) / 60
         if new_h < 0:
             new_h += 24
-        if weekly_hours + new_h > 40:
-            warnings.append(f"⚠ Overtime warning: this brings weekly hours to {weekly_hours + new_h:.1f}h (>40h).")
+        ot_limit = db.get_payroll_rules()["weekly_ot_hours"]
+        if ot_limit > 0 and weekly_hours + new_h > ot_limit:
+            warnings.append(f"⚠ Overtime warning: this brings weekly hours to {weekly_hours + new_h:.1f}h (>{ot_limit:g}h).")
 
         db.create_shift(user_id, week_start, day_date, start_time, end_time, role_label, notes, g.user["id"])
         for w in warnings:
@@ -1359,14 +1362,16 @@ def payroll_csv():
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["DISCLAIMER: These figures are ESTIMATES ONLY (hours x hourly rate)."])
-    writer.writerow(["They do NOT include tax withholdings, benefits, jurisdiction-specific overtime rules, or other statutory deductions."])
+    rules = db.get_payroll_rules()
+    writer.writerow(["DISCLAIMER: These figures are ESTIMATES ONLY (hours x hourly rate, with overtime as set in BarBoard)."])
+    writer.writerow([db.describe_payroll_rules(rules) + " (Settings > Payroll & Overtime)."])
+    writer.writerow(["They do NOT include tax withholdings, benefits, other jurisdiction-specific rules (e.g. 7th-day rules, break penalties), or other statutory deductions."])
     writer.writerow(["Do NOT use to issue paychecks without review by a qualified payroll provider or accountant."])
     writer.writerow([])
     writer.writerow([
         "Employee", "Username", "Hourly Rate",
-        "Regular Hours", "Daily OT Hours", "Total Hours",
-        "Regular Pay", "Daily OT Pay (1.5x)", "Total Pay", "Period",
+        "Regular Hours", "Overtime Hours", "Total Hours",
+        "Regular Pay", f"Overtime Pay ({rules['ot_multiplier']:g}x)", "Total Pay", "Period",
     ])
     period = f"{start_date} to {end_date}"
     for row in summary:
@@ -1401,6 +1406,8 @@ def hours_summary():
     return render_template(
         "hours_summary.html",
         summary=summary,
+        ot_rule=db.describe_payroll_rules(),
+        ot_mult=db.get_payroll_rules()["ot_multiplier"],
         start_date=start_date,
         end_date=end_date,
     )
@@ -1755,7 +1762,8 @@ def review_time_off(req_id):
 @role_required("admin")
 def settings():
     s = db.get_writeup_settings()
-    return render_template("settings.html", settings=s, devices=db.get_trusted_devices())
+    return render_template("settings.html", settings=s, devices=db.get_trusted_devices(),
+                           payroll=db.get_payroll_rules(), ot_rule=db.describe_payroll_rules())
 
 
 @app.route("/settings/save", methods=["POST"])
@@ -1774,6 +1782,13 @@ def save_settings():
             buffer = int(request.form.get("noshow_buffer_minutes", current["noshow_buffer_minutes"]))
             db.update_writeup_settings(current["suspension_threshold"], current["suspension_enabled"], buffer, current["lateness_minutes"])
             flash("No-show settings saved.", "success")
+        elif section == "payroll":
+            db.update_payroll_rules(
+                request.form.get("weekly_ot_hours", ""),
+                request.form.get("daily_ot_hours", "") or 0,
+                request.form.get("ot_multiplier", ""),
+            )
+            flash("Payroll & overtime settings saved.", "success")
     except (ValueError, KeyError):
         flash("Invalid value — settings not saved.", "error")
     return redirect(url_for("settings"))

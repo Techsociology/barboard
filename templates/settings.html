@@ -58,6 +58,44 @@
   </div>
 </div>
 
+<!-- ── Payroll & Overtime ── -->
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">💵 Payroll & Overtime</h2>
+  </div>
+  <div class="panel-body">
+    <p class="text-muted" style="margin-bottom:1.25rem;">
+      One rule for every payroll figure: the dashboard estimate, the Hours Summary, the payroll CSV and the
+      time clock pages. Check what your local law requires. These are estimates, not a payroll system.
+    </p>
+    <form method="post" action="{{ url_for('save_settings') }}" style="display:flex;gap:1rem;align-items:flex-start;flex-wrap:wrap;">
+      <input type="hidden" name="section" value="payroll">
+      <div class="field-group" style="margin:0;min-width:220px;">
+        <label class="field-label">Overtime after (hours per week)</label>
+        <input type="number" name="weekly_ot_hours" class="field-input" min="0" max="168" step="0.5"
+               value="{{ '%g' | format(payroll.weekly_ot_hours) }}" required>
+        <span class="field-hint">Mon–Sun week. Also the limit for schedule warnings. 0 = no weekly overtime.</span>
+      </div>
+      <div class="field-group" style="margin:0;min-width:220px;">
+        <label class="field-label">Overtime after (hours per day)</label>
+        <input type="number" name="daily_ot_hours" class="field-input" min="0" max="24" step="0.5"
+               value="{{ '%g' | format(payroll.daily_ot_hours) }}">
+        <span class="field-hint">Optional. 0 = no daily rule. A shift counts on the day it started.</span>
+      </div>
+      <div class="field-group" style="margin:0;min-width:160px;">
+        <label class="field-label">Overtime pay multiplier</label>
+        <input type="number" name="ot_multiplier" class="field-input" min="1" max="5" step="0.05"
+               value="{{ '%g' | format(payroll.ot_multiplier) }}" required>
+        <span class="field-hint">1.5 = time and a half.</span>
+      </div>
+      <div class="form-actions" style="align-self:flex-end;margin:0 0 1.6rem;">
+        <button type="submit" class="btn btn-primary">Save</button>
+      </div>
+    </form>
+    <p class="text-muted" style="margin:0;font-size:0.85rem;">Currently: {{ ot_rule }}.</p>
+  </div>
+</div>
+
 <!-- ── Trusted Devices ── -->
 <div class="panel">
   <div class="panel-header">

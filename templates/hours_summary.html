@@ -16,9 +16,9 @@
       <strong>⚠ Estimates Only — Not a Payroll System</strong><br>
       <span class="text-muted" style="font-size:0.85rem">
         Figures shown are <em>estimates</em> based on clocked hours × hourly rate.
-        They do not account for tax withholdings, benefits deductions, jurisdiction-specific
-        overtime rules (e.g. daily OT, 7th-day rules), meal/rest break penalties, or other
-        statutory requirements. <strong>Do not use these numbers to issue actual paychecks
+        <strong>{{ ot_rule }}</strong> (change under Settings → Payroll &amp; Overtime).
+        They do not account for tax withholdings, benefits deductions, other jurisdiction-specific
+        rules (e.g. 7th-day rules), meal/rest break penalties, or other statutory requirements. <strong>Do not use these numbers to issue actual paychecks
         without review by a qualified payroll provider or accountant.</strong>
       </span>
     </div>
@@ -30,9 +30,9 @@
           <th>Employee</th>
           <th>Total Hours</th>
           <th>Regular</th>
-          <th>Daily OT</th>
+          <th>Overtime</th>
           <th>Status</th>
-          {% if has_rates %}<th>Regular Pay</th><th>OT Pay (1.5×)</th><th>Total Pay</th>{% endif %}
+          {% if has_rates %}<th>Regular Pay</th><th>OT Pay ({{ '%g' | format(ot_mult) }}×)</th><th>Total Pay</th>{% endif %}
         </tr>
       </thead>
       <tbody>
@@ -75,7 +75,7 @@
       </tfoot>
     </table>
     {% if has_rates %}
-    <p class="field-hint" style="margin-top:0.75rem;">Daily OT = hours clocked past scheduled shift end time. Records with no linked shift count entirely as OT. Staff without a rate show hours only.</p>
+    <p class="field-hint" style="margin-top:0.75rem;">Overtime follows the rule above; the last hours worked in the week (or day) are the overtime hours, whether or not a shift was scheduled. Staff without a rate show hours only.</p>
     {% endif %}
     {% else %}
     <p class="empty-state"><span class="empty-state-icon">📊</span>No time records found for this period.</p>

@@ -24,7 +24,7 @@ Self-hosted bar staff management — scheduling, time clock, tip pool, and payro
 | 🏖️ Leave Requests | Vacation / sick / personal — manager approve/reject. Approval unassigns the person's upcoming shifts so a manager can find cover, and approved leave is never flagged as a no-show |
 | ✍️ Writeups | Manual, plus auto-detected lateness / no-show **drafts** that a manager must confirm or dismiss |
 | 💰 Tip Pool | Distribute by hours worked, role snapshot, full audit trail |
-| 📊 Payroll Estimates | Hours × rate + daily OT at 1.5× |
+| 📊 Payroll Estimates | Hours × rate + overtime by one configurable rule (default: over 40 h/week at 1.5×; optional daily limit) |
 | 📤 Reports & Exports | Hours summary, time-clock CSV, payroll CSV, printable schedule PDF |
 | 🏠 Dashboard | Today's shifts, late clock-ins, no-shows, pending approvals |
 
@@ -142,9 +142,9 @@ cp dist/BarBoard /mnt/c/Users/YourName/Desktop/
 
 ## Payroll & Compliance Disclaimer
 
-BarBoard estimates only — `regular hours × rate + OT hours × rate × 1.5`. It does **not** calculate tax withholdings, benefits, or jurisdiction-specific labour rules. Do not use these figures to issue paychecks without review by a qualified payroll provider.
+BarBoard estimates only — `regular hours × rate + OT hours × rate × multiplier`. It does **not** calculate tax withholdings, benefits, or jurisdiction-specific labour rules. Do not use these figures to issue paychecks without review by a qualified payroll provider.
 
-Daily OT = hours worked past the scheduled shift end. Clock-ins with no linked shift count entirely as OT.
+**Overtime rule** (Settings → Payroll & Overtime, admin): overtime after *N* hours per Mon–Sun week (default 40), optionally also after *M* hours in one day (default off), paid at a multiplier (default 1.5×). The same rule drives the dashboard estimate, Hours Summary, payroll CSV, the Overtime column on the time clock pages and the schedule's overtime warning (weekly limit). Overtime always falls on the *last* hours worked in the week, a shift counts on the day it started, and shifts you did not schedule are ordinary time. Check what your local law requires; databases from older versions start with 40 h/week.
 
 ---
 

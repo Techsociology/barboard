@@ -240,6 +240,14 @@ CREATE TABLE IF NOT EXISTS writeup_settings (
     lateness_minutes      INTEGER NOT NULL DEFAULT 15   -- auto-writeup threshold for late clock-ins (0 = disabled)
 );
 
+-- // Overtime rules used by the dashboard, payroll CSV, hours summary and time clock pages //
+CREATE TABLE IF NOT EXISTS payroll_settings (
+    id              INTEGER PRIMARY KEY DEFAULT 1,
+    weekly_ot_hours REAL NOT NULL DEFAULT 40,    -- overtime after this many hours per Mon-Sun week (0 = no weekly overtime)
+    daily_ot_hours  REAL NOT NULL DEFAULT 0,     -- overtime after this many hours in one day (0 = off)
+    ot_multiplier   REAL NOT NULL DEFAULT 1.5    -- pay multiplier for overtime hours
+);
+
 CREATE TABLE IF NOT EXISTS writeups (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -288,6 +296,8 @@ def init_db():
         conn.execute(
             "INSERT OR IGNORE INTO writeup_settings (id, suspension_threshold, suspension_enabled, noshow_buffer_minutes, lateness_minutes) VALUES (1, 3, 1, 10, 15)"
         )
+        # //Seed payroll/overtime rules (40 h/week, no daily limit, 1.5x) if missing//
+        conn.execute("INSERT OR IGNORE INTO payroll_settings (id) VALUES (1)")
         # //Live migrations for columns added after initial release//
         _user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "hourly_rate" not in _user_cols:
@@ -668,7 +678,10 @@ def get_weekly_hours(user_id, week_start):
 
 
 def get_overtime_flags(week_start):
-    """Return list of dicts for users whose *scheduled* hours exceed 40 in a week."""
+    """Return list of dicts for users whose *scheduled* hours exceed the weekly overtime threshold."""
+    limit = get_payroll_rules()["weekly_ot_hours"]
+    if limit <= 0:                       # no weekly overtime rule -> nothing to warn about
+        return []
     with get_conn() as conn:
         users = conn.execute(
             """SELECT DISTINCT u.id, u.full_name
@@ -679,12 +692,12 @@ def get_overtime_flags(week_start):
     flags = []
     for u in users:
         h = get_weekly_hours(u["id"], week_start)
-        if h > 40:
+        if h > limit:
             flags.append({
                 "user_id": u["id"],
                 "full_name": u["full_name"],
                 "scheduled_hours": round(h, 1),
-                "overtime_hours": round(h - 40, 1),
+                "overtime_hours": round(h - limit, 1),
             })
     return flags
 
@@ -1091,54 +1104,6 @@ def calc_clock_out_punctuality(record):
         return {"scheduled_end": None, "delta_minutes": 0, "label": None}
 
 
-def calc_daily_ot(record) -> float:
-    """
-    Return overtime hours for a single time record.
-
-    Rules:
-    - No clock_out yet → 0.0 (shift still open)
-    - No linked shift (shift_id is NULL) → entire worked duration is OT
-    - Linked shift found → max(0, clock_out - shift.end_time) in hours
-    """
-    try:
-        if not record["clock_out"]:
-            return 0.0
-        co = datetime.fromisoformat(record["clock_out"])
-    except Exception:
-        return 0.0
-
-    # //No shift linked — whole duration is OT//
-    shift_id = record["shift_id"] if "shift_id" in record.keys() else None
-    if not shift_id:
-        return round(calc_hours(record), 2)
-
-    # //Look up the shift's end_time//
-    with get_conn() as conn:
-        shift = conn.execute(
-            "SELECT end_time, day_date FROM shifts WHERE id=?", (shift_id,)
-        ).fetchone()
-
-    if not shift or not shift["end_time"]:
-        # //shift_id set but shift missing/no end_time — treat as unlinked//
-        return round(calc_hours(record), 2)
-
-    try:
-        eh, em = map(int, shift["end_time"].split(":"))
-        # //Build scheduled end datetime on the shift's date//
-        shift_date = datetime.fromisoformat(shift["day_date"]).date()
-        scheduled_end = datetime.combine(shift_date, datetime.min.time()).replace(
-            hour=eh, minute=em, second=0, microsecond=0
-        )
-        # //Handle overnight shifts: if scheduled_end is before clock_out by more//
-        # //than 12h it's probably a date-boundary issue — nudge it forward a day//
-        if (co - scheduled_end).total_seconds() > 12 * 3600:
-            scheduled_end += timedelta(days=1)
-        ot_secs = (co - scheduled_end).total_seconds()
-        return round(max(0.0, ot_secs / 3600), 2)
-    except Exception:
-        return 0.0
-
-
 def get_shift_attendance_status(today_str: str) -> dict:
     """
     Returns a dict  {shift_id: status_string}  for every shift on today_str.
@@ -1374,6 +1339,101 @@ def get_account_lockout(user_id: int) -> tuple:
     return False, None
 
 
+#
+# //Overtime rules + the one overtime calculation (used everywhere)//
+#
+
+_DEFAULT_PAYROLL_RULES = {"weekly_ot_hours": 40.0, "daily_ot_hours": 0.0, "ot_multiplier": 1.5}
+
+
+def get_payroll_rules() -> dict:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM payroll_settings WHERE id=1").fetchone()
+    rules = dict(_DEFAULT_PAYROLL_RULES)
+    if row:
+        rules.update({k: float(row[k]) for k in rules})
+    return rules
+
+
+def update_payroll_rules(weekly_hours, daily_hours, multiplier):
+    """Raises ValueError for out-of-range values; the caller shows 'invalid value'."""
+    weekly, daily, mult = float(weekly_hours), float(daily_hours), float(multiplier)
+    if not (0 <= weekly <= 168) or not (0 <= daily <= 24) or not (1 <= mult <= 5):
+        raise ValueError("overtime rule out of range")
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE payroll_settings SET weekly_ot_hours=?, daily_ot_hours=?, ot_multiplier=? WHERE id=1",
+            (weekly, daily, mult),
+        )
+        conn.commit()
+
+
+def describe_payroll_rules(rules=None) -> str:
+    """Plain-language rule, shown next to every payroll figure and in the CSV."""
+    r = rules or get_payroll_rules()
+    parts = []
+    if r["weekly_ot_hours"] > 0:
+        parts.append(f"over {r['weekly_ot_hours']:g} h in a Mon-Sun week")
+    if r["daily_ot_hours"] > 0:
+        parts.append(f"over {r['daily_ot_hours']:g} h in a day")
+    when = " or ".join(parts) if parts else "no overtime rule set"
+    return f"Overtime: {when}, paid at {r['ot_multiplier']:g}x"
+
+
+def allocate_overtime(records, rules):
+    """
+    Pure function. records = iterable of (record_id, user_id, clock_in_iso, hours) for COMPLETED
+    records. Returns {record_id: overtime_hours}.
+
+    Hours are taken in time order inside each Mon-Sun week, so overtime always lands on the LAST
+    hours worked. A record belongs to the day (and week) it was clocked in on.
+      - daily rule : hours beyond `daily_ot_hours` on one day are overtime
+      - weekly rule: of the remaining hours, those beyond `weekly_ot_hours` in the week are overtime
+    Nothing here looks at scheduled shifts, so a record without a linked shift is just normal time.
+    """
+    weekly = rules["weekly_ot_hours"]
+    daily = rules["daily_ot_hours"]
+    by_week = defaultdict(list)
+    for rid, uid, clock_in, hours in records:
+        d = date.fromisoformat(clock_in[:10])
+        by_week[(uid, d - timedelta(days=d.weekday()))].append((clock_in, rid, d, hours))
+
+    out = {}
+    for items in by_week.values():
+        items.sort(key=lambda t: (t[0], t[1]))
+        day_total = defaultdict(float)
+        week_counted = 0.0           # hours so far that were NOT daily overtime
+        for _, rid, d, h in items:
+            day_ot = 0.0
+            if daily > 0:
+                day_ot = max(0.0, day_total[d] + h - daily) - max(0.0, day_total[d] - daily)
+            rest = h - day_ot
+            week_ot = 0.0
+            if weekly > 0:
+                week_ot = max(0.0, week_counted + rest - weekly) - max(0.0, week_counted - weekly)
+            out[rid] = day_ot + week_ot
+            day_total[d] += h
+            week_counted += rest
+    return out
+
+
+def overtime_by_record(start_date, end_date, user_id=None) -> dict:
+    """
+    {record_id: overtime_hours} for completed records clocked in between start_date and end_date.
+    Weeks are always read in full (Mon-Sun) so a pay period that cuts a week in half still gets
+    the right answer.
+    """
+    s = date.fromisoformat(start_date)
+    e = date.fromisoformat(end_date)
+    recs = get_time_records(
+        user_id=user_id,
+        start_date=(s - timedelta(days=s.weekday())).isoformat(),
+        end_date=(e + timedelta(days=6 - e.weekday())).isoformat(),
+    )
+    rows = [(r["id"], r["user_id"], r["clock_in"], calc_hours(r)) for r in recs if r["clock_out"]]
+    return allocate_overtime(rows, get_payroll_rules())
+
+
 def get_payroll_summary(start_date, end_date):
     records = get_time_records(start_date=start_date, end_date=end_date)
     # //Fetch hourly rates for all users up front//
@@ -1381,6 +1441,9 @@ def get_payroll_summary(start_date, end_date):
         rate_rows = conn.execute("SELECT id, hourly_rate FROM users").fetchall()
     hourly_rates = {r["id"]: (r["hourly_rate"] or 0.0) for r in rate_rows}
 
+    rules  = get_payroll_rules()
+    mult   = rules["ot_multiplier"]
+    ot_map = overtime_by_record(start_date, end_date)
     summary = {}
     for r in records:
         uid = r["user_id"]
@@ -1395,7 +1458,7 @@ def get_payroll_summary(start_date, end_date):
             }
         if r["clock_out"]:
             h  = calc_hours(r)
-            ot = calc_daily_ot(r)
+            ot = ot_map.get(r["id"], 0.0)
             summary[uid]["total_hours"]    += h
             summary[uid]["overtime_hours"] += ot
     for uid in summary:
@@ -1405,9 +1468,9 @@ def get_payroll_summary(start_date, end_date):
         rate = summary[uid]["hourly_rate"]
         summary[uid]["regular_hours"]  = round(reg, 2)
         summary[uid]["overtime_hours"] = round(ot, 2)
-        # //Daily OT at 1.5x; if no rate set, dollar amounts will be 0//
+        # //Overtime at the configured multiplier; if no rate set, dollar amounts will be 0//
         summary[uid]["regular_pay"]  = round(reg * rate, 2)
-        summary[uid]["overtime_pay"] = round(ot * rate * 1.5, 2)
+        summary[uid]["overtime_pay"] = round(ot * rate * mult, 2)
         summary[uid]["total_pay"]    = round(summary[uid]["regular_pay"] + summary[uid]["overtime_pay"], 2)
     return list(summary.values())
 
@@ -2403,13 +2466,15 @@ def get_dashboard_manager_data(today_str: str, week_start: str, week_end: str) -
     with get_conn() as conn:
         rate_rows = conn.execute("SELECT id, hourly_rate FROM users").fetchall()
     rates = {r["id"]: (r["hourly_rate"] or 0.0) for r in rate_rows}
+    mult   = get_payroll_rules()["ot_multiplier"]
+    ot_map = overtime_by_record(week_start, week_end)       # same calculation as the payroll CSV
     for r in records_week:
         if r["clock_out"]:
             h = calc_hours(r)
+            ot = ot_map.get(r["id"], 0.0)
             hours_this_week += h
-            uid = r["user_id"]
-            rate = rates.get(uid, 0.0)
-            payroll_this_week += h * rate  # use flat rate for widget (full OT calc in reports)
+            rate = rates.get(r["user_id"], 0.0)
+            payroll_this_week += (h - ot) * rate + ot * rate * mult
 
     pending_swap_count    = len(get_swap_requests(status="pending"))
     pending_request_count = count_pending_leave_requests()
