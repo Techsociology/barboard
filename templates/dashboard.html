@@ -165,6 +165,19 @@
     </div>
     {% endif %}
 
+    <!-- Open-shift claims awaiting review -->
+    {% if mgr_data.pending_claim_count > 0 %}
+    <div class="panel panel--alert">
+      <div class="panel-header">
+        <h2 class="panel-title">🙋 Shift Claims Awaiting Review ({{ mgr_data.pending_claim_count }})</h2>
+        <a href="{{ url_for('open_shifts') }}" class="btn btn-sm btn-accent">Review →</a>
+      </div>
+      <div class="panel-body">
+        <p>{{ mgr_data.pending_claim_count }} staff member{{ 's' if mgr_data.pending_claim_count != 1 else '' }} offered to cover an open shift.</p>
+      </div>
+    </div>
+    {% endif %}
+
     <!-- Pending Requests -->
     {% if mgr_data.pending_request_count > 0 %}
     <div class="panel panel--alert">

@@ -35,6 +35,12 @@
   <a href="{{ url_for('schedule') }}" class="nav-link {% if request.endpoint in ('schedule','add_shift','edit_shift') %}active{% endif %}">
     <span class="nav-icon">📅</span> <span class="nav-text">Schedule</span>
   </a>
+  <a href="{{ url_for('open_shifts') }}" class="nav-link {% if request.endpoint == 'open_shifts' %}active{% endif %}">
+    <span class="nav-icon">🙋</span> <span class="nav-text">Open Shifts</span>
+    {% if open_shifts_badge > 0 %}
+    <span class="notif-badge">{{ open_shifts_badge }}</span>
+    {% endif %}
+  </a>
   <a href="{{ url_for('availability') }}" class="nav-link {% if request.endpoint == 'availability' %}active{% endif %}">
     <span class="nav-icon">✋</span> <span class="nav-text">Availability</span>
   </a>

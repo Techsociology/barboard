@@ -21,6 +21,7 @@ Self-hosted bar staff management — scheduling, time clock, tip pool, and payro
 | 📅 Schedule | Monthly calendar, shift assignment, colour-coded attendance |
 | 🕐 Time Clock | PIN-protected, trusted-device lock, punctuality tracking |
 | 🔁 Shift Swaps | Staff request → target accepts → manager approves |
+| 🙋 Open Shifts | Unassigned shifts (new, or freed by approved time off) → staff claim → manager approves; blocked by missing cert, time off, overlap |
 | 🏖️ Leave Requests | Vacation / sick / personal — manager approve/reject. Approval unassigns the person's upcoming shifts so a manager can find cover, and approved leave is never flagged as a no-show |
 | ✍️ Writeups | Manual, plus auto-detected lateness / no-show **drafts** that a manager must confirm or dismiss |
 | 💰 Tip Pool | Distribute by hours worked, role snapshot, full audit trail |
@@ -154,7 +155,7 @@ BarBoard estimates only — `regular hours × rate + OT hours × rate × multipl
 |---|---|
 | **admin** | Everything — users, settings, trusted devices, delete records |
 | **manager** | Schedule, time records, reports, tips, writeups, approve requests |
-| **staff** | Own time clock, schedule view, availability, swap & leave requests |
+| **staff** | Own time clock, schedule view, availability, swap & leave requests, claiming open shifts |
 
 ---
 

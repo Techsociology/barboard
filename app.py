@@ -304,8 +304,12 @@ def inject_globals():
     if g.user:
         unread_notifications = db.count_unread_notifications(g.user["id"])
     pending_writeup_drafts = 0
+    open_shifts_badge = 0          # managers: claims waiting for review; staff: open shifts they could take
     if g.user and g.user["role"] in MANAGER_ROLES:
         pending_writeup_drafts = db.count_writeup_drafts()
+        open_shifts_badge = db.count_pending_claims()
+    elif g.user:
+        open_shifts_badge = db.count_claimable_open_shifts(g.user["id"])
     return dict(
         g_user=g.user,
         day_names=DAY_NAMES,
@@ -315,6 +319,7 @@ def inject_globals():
         enumerate=enumerate,
         unread_notifications=unread_notifications,
         pending_writeup_drafts=pending_writeup_drafts,
+        open_shifts_badge=open_shifts_badge,
         MANAGER_ROLES=MANAGER_ROLES,
     )
 
@@ -976,6 +981,87 @@ def review_swap(swap_id):
     db.review_swap_request(swap_id, status, g.user["id"])
     flash(f"Swap request {status}.", "success")
     return redirect(url_for("swaps"))
+
+
+#
+# //Open shifts: staff claim, manager approves//
+#
+
+@app.route("/open-shifts")
+@login_required
+def open_shifts():
+    is_mgr = g.user["role"] in MANAGER_ROLES
+    shifts = db.get_open_shifts()
+    mine   = db.get_claims_for_user(g.user["id"])
+    rows = []
+    for sh in shifts:
+        rows.append({
+            "shift": sh,
+            "dow": date.fromisoformat(sh["day_date"]).strftime("%a"),
+            "notes": (sh["notes"] or "") if is_mgr else db.strip_uncovered_note(sh["notes"]),
+            "my_claim": mine.get(sh["id"]),             # (status, claim_id) or None
+            "blocker": db.claim_blocker(g.user["id"], sh),
+        })
+    claims = []
+    if is_mgr:
+        by_id = {sh["id"]: sh for sh in shifts}
+        for c in db.get_pending_claims():
+            sh = by_id.get(c["shift_id"]) or db.get_shift_by_id(c["shift_id"])
+            claims.append({
+                "claim": c, "shift": sh,
+                "dow": date.fromisoformat(sh["day_date"]).strftime("%a"),
+                "info": db.claim_review_info(sh, c["user_id"]),
+                "blocker": db.claim_blocker(c["user_id"], sh),     # can it still be approved?
+            })
+    declined = db.get_declined_claims() if is_mgr else []
+    return render_template("open_shifts.html", rows=rows, claims=claims, declined=declined, is_mgr=is_mgr)
+
+
+@app.route("/open-shifts/<int:shift_id>/claim", methods=["POST"])
+@login_required
+def claim_open_shift(shift_id):
+    claim_id, why = db.create_shift_claim(shift_id, g.user["id"])
+    if why:
+        flash(why, "warning")
+    else:
+        flash("Claim sent. A manager will review it.", "success")
+    return redirect(url_for("open_shifts"))
+
+
+@app.route("/open-shifts/claims/<int:claim_id>/withdraw", methods=["POST"])
+@login_required
+def withdraw_open_shift_claim(claim_id):
+    if db.withdraw_shift_claim(claim_id, g.user["id"]):
+        flash("Claim withdrawn.", "success")
+    else:
+        flash("That claim can no longer be withdrawn.", "warning")
+    return redirect(url_for("open_shifts"))
+
+
+@app.route("/open-shifts/claims/<int:claim_id>/approve", methods=["POST"])
+@role_required(*MANAGER_ROLES)
+def approve_open_shift_claim(claim_id):
+    ok, msg = db.approve_shift_claim(claim_id, g.user["id"])
+    flash(msg, "success" if ok else "warning")
+    return redirect(url_for("open_shifts"))
+
+
+@app.route("/open-shifts/claims/<int:claim_id>/reconsider", methods=["POST"])
+@role_required(*MANAGER_ROLES)
+def reconsider_open_shift_claim(claim_id):
+    ok, msg = db.reconsider_shift_claim(claim_id, g.user["id"])
+    flash(msg, "success" if ok else "warning")
+    return redirect(url_for("open_shifts"))
+
+
+@app.route("/open-shifts/claims/<int:claim_id>/reject", methods=["POST"])
+@role_required(*MANAGER_ROLES)
+def reject_open_shift_claim(claim_id):
+    if db.reject_shift_claim(claim_id, g.user["id"]):
+        flash("Claim declined.", "success")
+    else:
+        flash("That claim was already handled.", "warning")
+    return redirect(url_for("open_shifts"))
 
 
 #

@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block title %}Open Shifts{% endblock %}
+{% block page_title %}Open Shifts{% endblock %}
+
+{% block content %}
+
+{# ── Manager: claims waiting for a decision ── #}
+{% if is_mgr and claims %}
+<div class="panel panel--alert">
+  <div class="panel-header">
+    <h2 class="panel-title">🙋 Claims Awaiting Review ({{ claims|length }})</h2>
+  </div>
+  <div class="panel-body">
+    <table class="data-table">
+      <thead>
+        <tr><th>Shift</th><th>Staff member</th><th>Check</th><th>Claimed</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for c in claims %}
+        <tr>
+          <td>
+            <strong>{{ c.dow }} {{ c.shift.day_date }}</strong><br>
+            {{ c.shift.start_time }}–{{ c.shift.end_time }}
+            {% if c.shift.role_label %}<br><small class="text-muted">{{ c.shift.role_label }}</small>{% endif %}
+          </td>
+          <td><strong>{{ c.claim.claimant_name }}</strong></td>
+          <td style="font-size:0.85rem;">
+            <span class="text-muted">{{ c.info.week_hours_now }}h this week now → <strong>{{ c.info.week_hours_after }}h</strong> if approved</span>
+            {% if c.info.over_limit %}<br><span class="badge badge--danger">⚠ over the {{ '%g' | format(c.info.ot_limit) }}h overtime limit</span>{% endif %}
+            {% if c.info.marked_unavailable %}<br><span class="badge badge--pending">Marked unavailable that day</span>{% endif %}
+            {% if c.blocker %}<br><span class="badge badge--danger">⚠ {{ c.blocker }}</span>{% endif %}
+          </td>
+          <td class="text-muted">{{ c.claim.created_at[:16] }}</td>
+          <td class="actions-cell">
+            {% if not c.blocker %}
+            <form method="post" action="{{ url_for('approve_open_shift_claim', claim_id=c.claim.id) }}" style="display:inline">
+              <button type="submit" class="btn btn-xs btn-primary">✔ Approve</button>
+            </form>
+            {% endif %}
+            <form method="post" action="{{ url_for('reject_open_shift_claim', claim_id=c.claim.id) }}" style="display:inline">
+              <button type="submit" class="btn btn-xs btn-danger">✕ Decline</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="field-hint" style="margin-top:0.75rem;">Approving gives the shift to that person and tells everyone else who asked it went elsewhere.</p>
+  </div>
+</div>
+{% endif %}
+
+{# ── Manager: declined claims that can still be reversed ── #}
+{% if is_mgr and declined %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">↩ Declined Claims ({{ declined|length }})</h2>
+  </div>
+  <div class="panel-body">
+    <table class="data-table">
+      <thead><tr><th>Shift</th><th>Staff member</th><th>Declined</th><th></th></tr></thead>
+      <tbody>
+        {% for d in declined %}
+        <tr>
+          <td><strong>{{ d.day_date }}</strong> {{ d.start_time }}–{{ d.end_time }} <span class="text-muted">{{ d.role_label or '' }}</span></td>
+          <td>{{ d.claimant_name }}</td>
+          <td class="text-muted">{{ d.reviewed_at[:16]|replace('T',' ') if d.reviewed_at else '—' }}</td>
+          <td class="actions-cell">
+            <form method="post" action="{{ url_for('reconsider_open_shift_claim', claim_id=d.id) }}" style="display:inline">
+              <button type="submit" class="btn btn-xs btn-ghost">↩ Reconsider</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="field-hint" style="margin-top:0.75rem;">Reconsidering moves the claim back to review and tells the person.</p>
+  </div>
+</div>
+{% endif %}
+
+{# ── Everyone: the open shifts ── #}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">🙋 Open Shifts</h2>
+  </div>
+  <div class="panel-body">
+    <p class="text-muted" style="margin-bottom:1.25rem;">
+      {% if is_mgr %}
+      Shifts nobody is assigned to yet (new shifts, or freed by approved time off). Staff can offer to take them;
+      you decide. You can also assign someone directly from the schedule.
+      {% else %}
+      Shifts that still need someone. Pick up the ones you can work. A manager approves the claim before it goes on your schedule.
+      {% endif %}
+    </p>
+    {% if rows %}
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Date</th><th>Time</th><th>Role</th><th>Notes</th>
+          {% if is_mgr %}<th>Claims</th>{% endif %}
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        {% set sh = r.shift %}
+        <tr>
+          <td><strong>{{ r.dow }} {{ sh.day_date }}</strong></td>
+          <td>{{ sh.start_time }}–{{ sh.end_time }}</td>
+          <td>{{ sh.role_label or '—' }}</td>
+          <td class="text-muted">{{ r.notes or '—' }}</td>
+          {% if is_mgr %}<td>{{ sh.pending_claims or '—' }}</td>{% endif %}
+          <td class="actions-cell">
+            {% if r.my_claim and r.my_claim[0] == 'pending' %}
+              <span class="badge badge--pending">Claimed — waiting for a manager</span>
+              <form method="post" action="{{ url_for('withdraw_open_shift_claim', claim_id=r.my_claim[1]) }}" style="display:inline">
+                <button type="submit" class="btn btn-xs btn-ghost">Withdraw</button>
+              </form>
+            {% elif r.my_claim and r.my_claim[0] == 'rejected' %}
+              <span class="text-muted">Your claim was declined</span>
+            {% elif r.blocker %}
+              <span class="text-muted" title="{{ r.blocker }}">{{ r.blocker }}</span>
+            {% else %}
+              <form method="post" action="{{ url_for('claim_open_shift', shift_id=sh.id) }}" style="display:inline">
+                <button type="submit" class="btn btn-xs btn-primary">I'll take it</button>
+              </form>
+            {% endif %}
+            {% if is_mgr %}
+              <a href="{{ url_for('edit_shift', shift_id=sh.id) }}" class="btn btn-xs btn-ghost">Assign…</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-state">No open shifts right now. 🎉</p>
+    {% endif %}
+  </div>
+</div>
+
+{% endblock %}

@@ -223,6 +223,18 @@ CREATE TABLE IF NOT EXISTS shift_fair_tracking (
     is_weekend       INTEGER NOT NULL DEFAULT 0
 );
 
+-- // Staff asking to pick up an unassigned ("open") shift; a manager approves one claim //
+CREATE TABLE IF NOT EXISTS shift_claims (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    shift_id    INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | rejected | withdrawn | closed
+    reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_shift_claims_pending ON shift_claims(shift_id, user_id) WHERE status='pending';
+
 CREATE TABLE IF NOT EXISTS notifications (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -616,6 +628,8 @@ def update_shift(shift_id, user_id, day_date, start_time, end_time, role_label, 
         conn.execute("DELETE FROM shift_fair_tracking WHERE shift_id=?", (shift_id,))
         conn.commit()
     _update_fair_tracking(shift_id, day_date, end_time)
+    if user_id:                      # a manager assigned it directly: settle any pending claims
+        _resolve_claims_after_assignment(shift_id, user_id)
 
 
 def delete_shift(shift_id):
@@ -1473,6 +1487,303 @@ def get_payroll_summary(start_date, end_date):
         summary[uid]["overtime_pay"] = round(ot * rate * mult, 2)
         summary[uid]["total_pay"]    = round(summary[uid]["regular_pay"] + summary[uid]["overtime_pay"], 2)
     return list(summary.values())
+
+
+#
+# //Open shifts: staff claim an unassigned shift, a manager approves//
+#
+
+# // Roles that need the matching certification (same rule as the schedule form); Opener/Closer do not //
+CERT_ROLES = ["Bartender", "Barback", "Server", "Manager on Duty", "Security", "Busser", "Host"]
+
+
+def strip_uncovered_note(notes):
+    """Remove the system 'Uncovered: <name> is on approved time off' part from shift notes."""
+    if not notes:
+        return ""
+    parts = [p for p in notes.split(" · ") if not p.startswith("Uncovered:")]
+    return " · ".join(parts)
+
+
+def _is_future(shift, now=None):
+    now = now or datetime.now()
+    return shift["day_date"] > now.date().isoformat() or (
+        shift["day_date"] == now.date().isoformat() and shift["start_time"] > now.strftime("%H:%M")
+    )
+
+
+def get_open_shifts():
+    """Unassigned shifts that have not started yet, soonest first."""
+    now = datetime.now()
+    today, now_t = now.date().isoformat(), now.strftime("%H:%M")
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT s.*, ou.full_name AS original_name,
+                      (SELECT COUNT(*) FROM shift_claims c WHERE c.shift_id=s.id AND c.status='pending') AS pending_claims
+               FROM shifts s LEFT JOIN users ou ON ou.id = s.original_user_id
+               WHERE s.user_id IS NULL AND (s.day_date > ? OR (s.day_date = ? AND s.start_time > ?))
+               ORDER BY s.day_date, s.start_time""",
+            (today, today, now_t),
+        ).fetchall()
+
+
+def get_claims_for_user(user_id):
+    """{shift_id: (status, claim_id)} for this person's claims; the latest claim per shift wins."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, shift_id, status FROM shift_claims WHERE user_id=? ORDER BY id", (user_id,)
+        ).fetchall()
+    return {r["shift_id"]: (r["status"], r["id"]) for r in rows}
+
+
+def get_pending_claims():
+    """Pending claims on shifts that are still open and in the future, oldest claim first."""
+    now = datetime.now()
+    today, now_t = now.date().isoformat(), now.strftime("%H:%M")
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT c.*, u.full_name AS claimant_name, u.username AS claimant_username
+               FROM shift_claims c
+               JOIN shifts s ON s.id = c.shift_id
+               JOIN users  u ON u.id = c.user_id
+               WHERE c.status='pending' AND s.user_id IS NULL
+                 AND (s.day_date > ? OR (s.day_date = ? AND s.start_time > ?))
+               ORDER BY c.created_at, c.id""",
+            (today, today, now_t),
+        ).fetchall()
+
+
+def get_declined_claims():
+    """Declined claims on shifts that are still open and in the future (managers may reconsider them)."""
+    now = datetime.now()
+    today, now_t = now.date().isoformat(), now.strftime("%H:%M")
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT c.*, u.full_name AS claimant_name, s.day_date, s.start_time, s.end_time, s.role_label
+               FROM shift_claims c
+               JOIN shifts s ON s.id = c.shift_id
+               JOIN users  u ON u.id = c.user_id
+               WHERE c.status='rejected' AND s.user_id IS NULL
+                 AND (s.day_date > ? OR (s.day_date = ? AND s.start_time > ?))
+                 AND c.id = (SELECT MAX(id) FROM shift_claims WHERE shift_id=c.shift_id AND user_id=c.user_id)
+               ORDER BY s.day_date, s.start_time, c.id""",
+            (today, today, now_t),
+        ).fetchall()
+
+
+def count_pending_claims():
+    return len(get_pending_claims())
+
+
+def count_claimable_open_shifts(user_id):
+    """How many open shifts this person could claim right now (nav badge for staff)."""
+    mine = get_claims_for_user(user_id)
+    return sum(1 for sh in get_open_shifts()
+               if (mine.get(sh["id"]) or (None,))[0] not in ("pending", "rejected") and not claim_blocker(user_id, sh))
+
+
+def on_approved_leave(user_id, day_date):
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT 1 FROM leave_requests
+               WHERE user_id=? AND status='approved' AND ? BETWEEN date_from AND date_to LIMIT 1""",
+            (user_id, day_date),
+        ).fetchone() is not None
+
+
+def claim_blocker(user_id, shift):
+    """
+    Why this person cannot take this shift, or None if they can. Used both to hide the Claim button
+    and again at approval time, because things change between claim and approval.
+    """
+    if shift["user_id"] is not None:
+        return "This shift has already been filled."
+    if not _is_future(shift):
+        return "This shift has already started."
+    with get_conn() as conn:
+        u = conn.execute("SELECT active FROM users WHERE id=?", (user_id,)).fetchone()
+    if not u or not u["active"]:
+        return "This account is not active."
+    role = shift["role_label"]
+    if role in CERT_ROLES and role not in get_user_certs(user_id):
+        return f"Requires the {role} certification."
+    if on_approved_leave(user_id, shift["day_date"]):
+        return "You have approved time off that day."
+    if check_shift_overlap(user_id, shift["day_date"], shift["start_time"], shift["end_time"]):
+        return "You already have a shift at that time."
+    return None
+
+
+def create_shift_claim(shift_id, user_id):
+    """Returns (claim_id, None) or (None, reason)."""
+    shift = get_shift_by_id(shift_id)
+    if not shift:
+        return None, "Shift not found."
+    why = claim_blocker(user_id, shift)
+    if why:
+        return None, why
+    with get_conn() as conn:
+        prior = conn.execute(
+            "SELECT status FROM shift_claims WHERE shift_id=? AND user_id=? ORDER BY id DESC LIMIT 1",
+            (shift_id, user_id),
+        ).fetchone()
+        if prior and prior["status"] == "pending":
+            return None, "You have already claimed this shift."
+        if prior and prior["status"] == "rejected":
+            return None, "A manager already declined your claim for this shift."
+        try:
+            cur = conn.execute("INSERT INTO shift_claims (shift_id, user_id) VALUES (?,?)", (shift_id, user_id))
+            conn.commit()
+        except sqlite3.IntegrityError:                   # two clicks at once: the unique index wins
+            return None, "You have already claimed this shift."
+        claim_id = cur.lastrowid
+        who = conn.execute("SELECT full_name FROM users WHERE id=?", (user_id,)).fetchone()["full_name"]
+        managers = conn.execute(
+            "SELECT id FROM users WHERE role IN ('admin','manager') AND active=1 AND id<>?", (user_id,)
+        ).fetchall()
+    for m in managers:
+        create_notification(
+            m["id"],
+            f"{who} wants to pick up the {shift['role_label'] or 'open'} shift on "
+            f"{shift['day_date']} {shift['start_time']}–{shift['end_time']}.",
+            link="/open-shifts",
+        )
+    return claim_id, None
+
+
+def withdraw_shift_claim(claim_id, user_id):
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE shift_claims SET status='withdrawn' WHERE id=? AND user_id=? AND status='pending'",
+            (claim_id, user_id),
+        )
+        conn.commit()
+        return cur.rowcount == 1
+
+
+def _shift_label(shift):
+    return f"{shift['role_label'] or 'open'} shift on {shift['day_date']} {shift['start_time']}–{shift['end_time']}"
+
+
+def _resolve_claims_after_assignment(shift_id, assigned_user_id, reviewer_id=None):
+    """The shift now has an owner: that person's pending claim is approved, everyone else's is closed."""
+    shift = get_shift_by_id(shift_id)
+    now = datetime.utcnow().isoformat()
+    with get_conn() as conn:
+        pending = conn.execute(
+            "SELECT id, user_id FROM shift_claims WHERE shift_id=? AND status='pending'", (shift_id,)
+        ).fetchall()
+        for c in pending:
+            status = "approved" if c["user_id"] == assigned_user_id else "closed"
+            conn.execute(
+                "UPDATE shift_claims SET status=?, reviewed_by=?, reviewed_at=? WHERE id=?",
+                (status, reviewer_id, now, c["id"]),
+            )
+        conn.commit()
+    label = _shift_label(shift) if shift else "shift"
+    for c in pending:
+        if c["user_id"] == assigned_user_id:
+            create_notification(c["user_id"], f"Your claim was approved: you are working the {label}.", link="/schedule")
+        else:
+            create_notification(c["user_id"], f"The {label} was given to someone else.", link="/open-shifts")
+
+
+def approve_shift_claim(claim_id, reviewer_id):
+    """Returns (True, message) or (False, reason). Safe against two managers approving at once."""
+    with get_conn() as conn:
+        claim = conn.execute("SELECT * FROM shift_claims WHERE id=?", (claim_id,)).fetchone()
+    if not claim:
+        return False, "Claim not found."
+    if claim["status"] != "pending":
+        return False, "This claim was already handled."
+    shift = get_shift_by_id(claim["shift_id"])
+    if not shift:
+        return False, "Shift not found."
+    why = claim_blocker(claim["user_id"], shift)
+    if why:
+        return False, f"Cannot approve: {why}"
+    notes = strip_uncovered_note(shift["notes"])
+    with get_conn() as conn:
+        cur = conn.execute(                              # only succeeds while the shift is still unassigned
+            "UPDATE shifts SET user_id=?, notes=? WHERE id=? AND user_id IS NULL",
+            (claim["user_id"], notes, shift["id"]),
+        )
+        conn.commit()
+        if cur.rowcount != 1:
+            return False, "Someone else was just assigned to this shift."
+    _update_fair_tracking(shift["id"], shift["day_date"], shift["end_time"])
+    _resolve_claims_after_assignment(shift["id"], claim["user_id"], reviewer_id)
+    return True, "Claim approved."
+
+
+def reject_shift_claim(claim_id, reviewer_id):
+    now = datetime.utcnow().isoformat()
+    with get_conn() as conn:
+        claim = conn.execute("SELECT * FROM shift_claims WHERE id=? AND status='pending'", (claim_id,)).fetchone()
+        if not claim:
+            return False
+        conn.execute(
+            "UPDATE shift_claims SET status='rejected', reviewed_by=?, reviewed_at=? WHERE id=?",
+            (reviewer_id, now, claim_id),
+        )
+        conn.commit()
+    shift = get_shift_by_id(claim["shift_id"])
+    create_notification(
+        claim["user_id"],
+        f"Your claim for the {_shift_label(shift) if shift else 'shift'} was not approved.",
+        link="/open-shifts",
+    )
+    return True
+
+
+def reconsider_shift_claim(claim_id, reviewer_id):
+    """Put a declined claim back to pending. Returns (True, message) or (False, reason)."""
+    with get_conn() as conn:
+        claim = conn.execute("SELECT * FROM shift_claims WHERE id=?", (claim_id,)).fetchone()
+    if not claim or claim["status"] != "rejected":
+        return False, "Only a declined claim can be reconsidered."
+    shift = get_shift_by_id(claim["shift_id"])
+    if not shift:
+        return False, "Shift not found."
+    why = claim_blocker(claim["user_id"], shift)
+    if why:
+        return False, f"Cannot reconsider: {why}"
+    with get_conn() as conn:
+        try:
+            cur = conn.execute(           # only if still declined (two managers clicking at once)
+                "UPDATE shift_claims SET status='pending', reviewed_by=NULL, reviewed_at=NULL "
+                "WHERE id=? AND status='rejected'", (claim_id,))
+            conn.commit()
+        except sqlite3.IntegrityError:    # they already have another pending claim on it
+            return False, "This person already has a pending claim for that shift."
+        if cur.rowcount != 1:
+            return False, "This claim was already handled."
+    create_notification(
+        claim["user_id"],
+        f"A manager is reconsidering your claim for the {_shift_label(shift)}.",
+        link="/open-shifts",
+    )
+    return True, "Claim moved back to review."
+
+
+def claim_review_info(shift, user_id):
+    """Facts a manager wants beside a claim: hours that week, overtime, availability."""
+    week_hours = get_weekly_hours(user_id, shift["week_start"])
+    sh, sm = map(int, shift["start_time"].split(":"))
+    eh, em = map(int, shift["end_time"].split(":"))
+    add = ((eh * 60 + em) - (sh * 60 + sm)) / 60
+    if add < 0:
+        add += 24
+    limit = get_payroll_rules()["weekly_ot_hours"]
+    dow = date.fromisoformat(shift["day_date"]).weekday()
+    av = get_availability_map().get(user_id, {}).get(dow)
+    return {
+        "week_hours_now": round(week_hours, 1),
+        "week_hours_after": round(week_hours + add, 1),
+        "ot_limit": limit,
+        "over_limit": limit > 0 and week_hours + add > limit,
+        "marked_unavailable": bool(av) and not av["available"],
+    }
 
 
 #
@@ -2478,6 +2789,7 @@ def get_dashboard_manager_data(today_str: str, week_start: str, week_end: str) -
 
     pending_swap_count    = len(get_swap_requests(status="pending"))
     pending_request_count = count_pending_leave_requests()
+    pending_claim_count   = count_pending_claims()
 
     return {
         "today_shifts":        list(today_shifts),
@@ -2486,6 +2798,7 @@ def get_dashboard_manager_data(today_str: str, week_start: str, week_end: str) -
         "noshow_today":        noshow_today,
         "hours_this_week":     round(hours_this_week, 1),
         "payroll_this_week":   round(payroll_this_week, 2),
+        "pending_claim_count": pending_claim_count,
         "pending_swap_count":  pending_swap_count,
         "pending_request_count": pending_request_count,
     }
