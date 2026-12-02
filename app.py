@@ -1169,7 +1169,9 @@ def edit_user(user_id):
                 is_last_admin=True,
             )
 
-        db.update_user(user_id, full_name, role, email, phone, pin, active, hourly_rate)
+        if not db.update_user(user_id, full_name, role, email, phone, pin, active, hourly_rate):
+            flash("Cannot change this account — it is the only active admin.", "error")
+            return redirect(url_for("users"))
         db.set_user_certs(user_id, certs)
         flash("User updated.", "success")
         return redirect(url_for("users"))
@@ -1200,7 +1202,9 @@ def deactivate_user(user_id):
             "error",
         )
         return redirect(url_for("users"))
-    db.deactivate_user(user_id)
+    if not db.deactivate_user(user_id):
+        flash("Cannot deactivate — this is the only active admin account.", "error")
+        return redirect(url_for("users"))
     flash(f"{user['full_name']} has been deactivated. Their shift history is preserved.", "success")
     return redirect(url_for("users"))
 
@@ -1214,8 +1218,12 @@ def delete_user(user_id):
     else:
         user = db.get_user_by_id(user_id)
         name = user["full_name"] if user else "User"
-        db.delete_user(user_id)
-        flash(f"{name} permanently deleted.", "success")
+        if not user:
+            flash("User not found.", "error")
+        elif db.delete_user(user_id):
+            flash(f"{name} permanently deleted.", "success")
+        else:
+            flash("Cannot delete — this is the only active admin account.", "error")
     return redirect(url_for("users"))
 
 

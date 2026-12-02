@@ -439,13 +439,21 @@ def create_user(username, password, full_name, role, email="", phone="", pin="",
         conn.commit()
 
 
+# //Last-admin guard lives here (one atomic statement) so two admins acting at once can't leave zero//
+_NOT_LAST_ADMIN = """NOT (role='admin' AND active=1
+                 AND (SELECT COUNT(*) FROM users WHERE role='admin' AND active=1) <= 1)"""
+
+
 def update_user(user_id, full_name, role, email, phone, pin, active, hourly_rate=0.0):
+    """Returns False (and changes nothing) if this would demote/deactivate the only active admin."""
     with get_conn() as conn:
-        conn.execute(
-            "UPDATE users SET full_name=?,role=?,email=?,phone=?,pin=?,active=?,hourly_rate=? WHERE id=?",
-            (full_name, role, email, phone, pin, active, hourly_rate or 0.0, user_id),
+        cur = conn.execute(
+            "UPDATE users SET full_name=?,role=?,email=?,phone=?,pin=?,active=?,hourly_rate=? WHERE id=? AND "
+            "(? = 'admin' AND ? = 1 OR " + _NOT_LAST_ADMIN + ")",
+            (full_name, role, email, phone, pin, active, hourly_rate or 0.0, user_id, role, active),
         )
         conn.commit()
+        return cur.rowcount == 1
 
 
 def update_user_password(user_id, new_password):
@@ -460,15 +468,17 @@ def update_user_password(user_id, new_password):
 def deactivate_user(user_id):
     """Soft-delete: sets active=0. Preserves all history (shifts, writeups, etc.)."""
     with get_conn() as conn:
-        conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
+        cur = conn.execute("UPDATE users SET active=0 WHERE id=? AND " + _NOT_LAST_ADMIN, (user_id,))
         conn.commit()
+        return cur.rowcount == 1
 
 
 def delete_user(user_id):
     """Hard-delete. Use only when a permanent purge is explicitly needed."""
     with get_conn() as conn:
-        conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+        cur = conn.execute("DELETE FROM users WHERE id=? AND " + _NOT_LAST_ADMIN, (user_id,))
         conn.commit()
+        return cur.rowcount == 1
 
 
 #
