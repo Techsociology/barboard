@@ -26,6 +26,7 @@ from flask import (
 )
 
 from flask_wtf.csrf import CSRFProtect
+from werkzeug.exceptions import HTTPException
 # //ProxyFix import removed — not used since we don't run behind a reverse proxy.//
 # //Re-add `from werkzeug.middleware.proxy_fix import ProxyFix` if you put nginx//
 # //or Caddy in front of BarBoard later, and uncomment the app.wsgi_app line below.//
@@ -1908,6 +1909,9 @@ _noshow_thread.start()
 
 @app.errorhandler(Exception)
 def _log_unhandled(e):
+    # //Normal HTTP errors (404, 405, 403, 400...) are not bugs: keep their status, don't log a traceback//
+    if isinstance(e, HTTPException):
+        return e
     logging.exception("Unhandled exception")
     raise e
 
