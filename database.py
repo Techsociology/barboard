@@ -1591,6 +1591,18 @@ def on_approved_leave(user_id, day_date):
         ).fetchone() is not None
 
 
+def get_approved_leave_map():
+    """{user_id: [[date_from, date_to], ...]} for approved leave that has not ended yet (for the shift form)."""
+    out = {}
+    with get_conn() as conn:
+        for r in conn.execute(
+            "SELECT user_id, date_from, date_to FROM leave_requests WHERE status='approved' AND date_to >= ?",
+            (date.today().isoformat(),),
+        ).fetchall():
+            out.setdefault(r["user_id"], []).append([r["date_from"], r["date_to"]])
+    return out
+
+
 def claim_blocker(user_id, shift):
     """
     Why this person cannot take this shift, or None if they can. Used both to hide the Claim button

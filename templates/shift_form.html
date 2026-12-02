@@ -110,6 +110,7 @@ filterRoles();
 
 // ── Availability + conflict check ───────────────────────────────────────────
 const AVAIL_DATA = {{ avail_data | tojson }};
+const LEAVE_DATA = {{ (leave_data or {}) | tojson }};   // {user_id: [[from, to], ...]} approved time off
 const dateInp    = document.querySelector('[name="day_date"]');
 
 // Day-of-week mapping matching Python: Mon=0 … Sun=6
@@ -148,6 +149,12 @@ function loadAvail() {
     }
   } else {
     availLines.push('<span class="text-muted">No availability preference set for this day.</span>');
+  }
+
+  // ── 1b. Approved time off ──
+  const onLeave = (LEAVE_DATA[userId] || []).some(r => dayDate >= r[0] && dayDate <= r[1]);
+  if (onLeave) {
+    availLines.unshift('<span class="avail-warn">🏖 <strong>Approved time off</strong> that day.</span>');
   }
 
   // ── 2. Shift conflicts (from API) ──

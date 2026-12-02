@@ -704,6 +704,9 @@ def add_shift():
         if ot_limit > 0 and weekly_hours + new_h > ot_limit:
             warnings.append(f"⚠ Overtime warning: this brings weekly hours to {weekly_hours + new_h:.1f}h (>{ot_limit:g}h).")
 
+        if user_id and db.on_approved_leave(user_id, day_date):
+            warnings.append("⚠ Approved time off: this employee is on approved leave that day.")
+
         db.create_shift(user_id, week_start, day_date, start_time, end_time, role_label, notes, g.user["id"])
         for w in warnings:
             flash(w, "warning")
@@ -721,6 +724,7 @@ def add_shift():
         role_labels=ROLE_LABELS,
         user_certs=user_certs,
         avail_data=avail_data,
+        leave_data=db.get_approved_leave_map(),
     )
 
 
@@ -750,6 +754,8 @@ def edit_shift(shift_id):
 
         if user_id and db.check_shift_overlap(user_id, day_date, start_time, end_time, exclude_id=shift_id):
             flash("⚠ Overlap detected: this employee already has a shift at this time.", "warning")
+        if user_id and db.on_approved_leave(user_id, day_date):
+            flash("⚠ Approved time off: this employee is on approved leave that day.", "warning")
 
         db.update_shift(shift_id, user_id, day_date, start_time, end_time, role_label, notes)
         flash("Shift updated.", "success")
@@ -766,6 +772,7 @@ def edit_shift(shift_id):
         role_labels=ROLE_LABELS,
         user_certs=user_certs,
         avail_data=avail_data,
+        leave_data=db.get_approved_leave_map(),
     )
 
 
