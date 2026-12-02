@@ -24,7 +24,8 @@ images/         README screenshots
 requirements.txt
 BarBoard.spec, build_exe.bat, build_linux.sh, BarBoard_installer.nsi
                 PyInstaller / NSIS packaging
-.github/workflows/  CI build
+.github/workflows/  CI: tests.yml (runs the tests on every push), barboard-build.yml (release build)
+tests/          Automated tests (one script per area) + run_all.py
 ```
 
 ## Conventions
@@ -53,9 +54,25 @@ BarBoard.spec, build_exe.bat, build_linux.sh, BarBoard_installer.nsi
 4. Create or update the template.
 5. Add nav link in `base.html` if it's a top-level page.
 6. Update `README.md` if user-facing behaviour changes.
+7. Add a test in `tests/` (see below).
+
+## Tests
+
+```
+python tests/run_all.py            # everything (~20 s)
+python tests/run_all.py overtime   # only files with "overtime" in the name
+python tests/run_all.py -v         # also print every check
+python tests/test_openshifts.py    # one file, on its own
+```
+
+- Every test file uses its own temporary database, so your real data is never touched.
+- Each file prints `PASS`/`FAIL` per check and ends with `N/N passed`; the runner exits non-zero if anything fails.
+- GitHub Actions runs the same command on every push and pull request (`.github/workflows/tests.yml`). A red cross on a commit means a test failed: open the run and read the failing file's output.
+- When you fix a bug, add a check that fails without the fix. Test files copy the `ck(label, condition)` helper at the top of `tests/test_openshifts.py`.
+- Two tests (`test_drafts`, `test_leave_free`) also try an old-schema database at `/tmp/old.db` if one exists, to check migrations; they skip that part otherwise.
 
 ## Pull Requests
 
 - One logical change per PR.
-- Test the happy path and at least one error case manually.
+- Run `python tests/run_all.py` and make sure CI is green; test the happy path and at least one error case manually too.
 - Don't add new Python dependencies without a good reason — keep `requirements.txt` lean.
