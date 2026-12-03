@@ -2064,11 +2064,8 @@ def review_time_off(req_id):
     return redirect(url_for("time_off"))
 
 
-@app.route("/audit-log")
-@role_required("admin")
-def audit_log():
-    """Who changed what. Read-only: nothing in the app can edit or delete an entry."""
-    page     = max(1, request.args.get("page", 1, type=int) or 1)
+def _audit_filters():
+    """The filters from the query string, validated. Shared by the page and the CSV download."""
     category = request.args.get("category", "")
     if category not in dict(db.AUDIT_CATEGORIES):
         category = ""
@@ -2081,7 +2078,15 @@ def audit_log():
             return date.fromisoformat(v).isoformat()
         except ValueError:
             return ""
-    date_from, date_to = _day("from"), _day("to")
+    return category, actor_id, q, _day("from"), _day("to")
+
+
+@app.route("/audit-log")
+@role_required("admin")
+def audit_log():
+    """Who changed what. Read-only: nothing in the app can edit or delete an entry."""
+    page = max(1, request.args.get("page", 1, type=int) or 1)
+    category, actor_id, q, date_from, date_to = _audit_filters()
 
     per_page = 50
     rows, total = db.get_audit_log(category, actor_id, q, date_from, date_to, page, per_page)
@@ -2101,6 +2106,39 @@ def audit_log():
         categories=db.AUDIT_CATEGORIES, category_names=dict(db.AUDIT_CATEGORIES),
         actors=db.get_audit_actors(),
         query={k: v for k, v in filters.items() if v != ""},
+    )
+
+
+def _csv_safe(v):
+    """Stop spreadsheets from running a cell as a formula (a name or note starting with = + - @)."""
+    v = "" if v is None else str(v)
+    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
+@app.route("/audit-log.csv")
+@role_required("admin")
+def audit_log_csv():
+    """Download the (filtered) audit log. Opens cleanly in Excel, including non-Latin names."""
+    category, actor_id, q, date_from, date_to = _audit_filters()
+    rows = db.export_audit_log(category, actor_id, q, date_from, date_to)
+    names = dict(db.AUDIT_CATEGORIES)
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["ID", "When", "Who", "Area", "Action", "Target type", "Target", "Summary", "Details (JSON)"])
+    for r in rows:
+        w.writerow([r["id"], r["created_at"], _csv_safe(r["actor_name"]),
+                    names.get((r["action"] or "").split(".")[0], ""), _csv_safe(r["action"]),
+                    _csv_safe(r["target_type"]), _csv_safe(r["target_label"]),
+                    _csv_safe(r["summary"]), _csv_safe(r["details"])])
+    audit("system.audit_export", f"Downloaded the audit log as CSV ({len(rows)} entries"
+          + (", filtered" if any((category, actor_id, q, date_from, date_to)) else "") + ")",
+          details={"entries": len(rows), "filters": {k: v for k, v in
+                   (("area", category), ("actor", actor_id), ("search", q), ("from", date_from), ("to", date_to)) if v}})
+    return Response(
+        "\ufeff" + out.getvalue(),                        # //BOM so Excel reads UTF-8 (Persian etc.)//
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=audit-log-{date.today().isoformat()}.csv",
+                 "Cache-Control": "no-store"},
     )
 
 

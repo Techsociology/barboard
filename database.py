@@ -2222,6 +2222,15 @@ def get_audit_log(category=None, actor_id=None, q=None, date_from=None, date_to=
     return rows, total
 
 
+def export_audit_log(category=None, actor_id=None, q=None, date_from=None, date_to=None, limit=100000):
+    """Every matching entry, oldest first (for the CSV download). Capped so one click can't exhaust memory."""
+    clause, params = _audit_where(category, actor_id, q, date_from, date_to)
+    with get_conn() as conn:
+        return conn.execute(
+            f"SELECT * FROM audit_log {clause} ORDER BY id ASC LIMIT ?", params + [limit]
+        ).fetchall()
+
+
 def get_audit_actors():
     """(actor_id, name) pairs that appear in the log, for the filter drop-down."""
     with get_conn() as conn:

@@ -28,7 +28,7 @@ Self-hosted bar staff management — scheduling, time clock, tip pool, and payro
 | 📊 Payroll Estimates | Hours × rate + overtime by one configurable rule (default: over 40 h/week at 1.5×; optional daily limit) |
 | 📤 Reports & Exports | Hours summary, time-clock CSV, payroll CSV, printable schedule PDF |
 | 🔒 Payroll Lock | Admin locks a paid period (Settings → Payroll). Time records on or before the locked day can't be edited or deleted — and their staff accounts can't be deleted — until unlocked. Open clock-ins must be closed first; locks, unlocks and blocked attempts go to the audit log |
-| 📜 Audit Log | Admin-only record of who changed what: time-record edits and deletions, pay rates, roles, password/PIN resets, settings, leave and swap decisions, schedule changes, write-ups. Append-only (nothing can edit or delete an entry); passwords and PINs are never written to it |
+| 📜 Audit Log | Admin-only record of who changed what: time-record edits and deletions, pay rates, roles, password/PIN resets, settings, leave and swap decisions, schedule changes, write-ups. Append-only (nothing can edit or delete an entry); passwords and PINs are never written to it. Filterable, with a CSV download (opens in Excel, formula-safe) |
 | 🏠 Dashboard | Today's shifts, late clock-ins, no-shows, pending approvals |
 
 ---
