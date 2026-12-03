@@ -27,6 +27,7 @@ Self-hosted bar staff management — scheduling, time clock, tip pool, and payro
 | 💰 Tip Pool | Distribute by hours worked, role snapshot, full audit trail |
 | 📊 Payroll Estimates | Hours × rate + overtime by one configurable rule (default: over 40 h/week at 1.5×; optional daily limit) |
 | 📤 Reports & Exports | Hours summary, time-clock CSV, payroll CSV, printable schedule PDF |
+| 📜 Audit Log | Admin-only record of who changed what: time-record edits and deletions, pay rates, roles, password/PIN resets, settings, leave and swap decisions, schedule changes, write-ups. Append-only (nothing can edit or delete an entry); passwords and PINs are never written to it |
 | 🏠 Dashboard | Today's shifts, late clock-ins, no-shows, pending approvals |
 
 ---
@@ -153,7 +154,7 @@ BarBoard estimates only — `regular hours × rate + OT hours × rate × multipl
 
 | Role | Access |
 |---|---|
-| **admin** | Everything — users, settings, trusted devices, delete records |
+| **admin** | Everything — users, settings, trusted devices, delete records, audit log |
 | **manager** | Schedule, time records, reports, tips, writeups, approve requests |
 | **staff** | Own time clock, schedule view, availability, swap & leave requests, claiming open shifts |
 

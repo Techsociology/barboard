@@ -54,7 +54,8 @@ tests/          Automated tests (one script per area) + run_all.py
 4. Create or update the template.
 5. Add nav link in `base.html` if it's a top-level page.
 6. Update `README.md` if user-facing behaviour changes.
-7. Add a test in `tests/` (see below).
+7. If the change edits money, accounts, settings or approvals, record it with `audit("area.verb", "readable summary", ...)` in the route (see `/audit-log`). Log only what really changed and never a password or PIN.
+8. Add a test in `tests/` (see below).
 
 ## Tests
 

@@ -93,6 +93,9 @@
   <a href="{{ url_for('users') }}" class="nav-link {% if request.endpoint in ('users','new_user','edit_user') %}active{% endif %}">
     <span class="nav-icon">👥</span> <span class="nav-text">Staff Accounts</span>
   </a>
+  <a href="{{ url_for('audit_log') }}" class="nav-link {% if request.endpoint == 'audit_log' %}active{% endif %}">
+    <span class="nav-icon">📜</span> <span class="nav-text">Audit Log</span>
+  </a>
   <a href="{{ url_for('settings') }}" class="nav-link {% if request.endpoint == 'settings' %}active{% endif %}">
     <span class="nav-icon">⚙</span> <span class="nav-text">Settings</span>
   </a>

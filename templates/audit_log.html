@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Audit Log{% endblock %}
+{% block page_title %}Audit Log{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">🔍 Filter</h2>
+  </div>
+  <div class="panel-body">
+    <form method="get" class="filter-form">
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label">Area</label>
+          <select name="category" class="field-input">
+            <option value="">Everything</option>
+            {% for key, name in categories %}
+            <option value="{{ key }}" {% if filters.category == key %}selected{% endif %}>{{ name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label">Done by</label>
+          <select name="actor" class="field-input">
+            <option value="">Anyone</option>
+            {% for a in actors %}
+            <option value="{{ a.actor_id }}" {% if filters.actor == a.actor_id %}selected{% endif %}>{{ a.actor_name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label">From</label>
+          <input type="date" name="from" class="field-input" value="{{ filters['from'] }}">
+        </div>
+        <div class="field-group">
+          <label class="field-label">To</label>
+          <input type="date" name="to" class="field-input" value="{{ filters['to'] }}">
+        </div>
+        <div class="field-group">
+          <label class="field-label">Search</label>
+          <input type="text" name="q" class="field-input" placeholder="name, shift, field…" value="{{ filters.q }}" maxlength="100">
+        </div>
+        <div class="field-group field-group--btn">
+          <label class="field-label">&nbsp;</label>
+          <button type="submit" class="btn btn-primary">Filter</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">📜 Activity ({{ total }})</h2>
+  </div>
+  <div class="panel-body">
+    <p class="text-muted" style="margin-bottom:1rem">
+      Records who changed pay-related data, accounts, settings and approvals. Entries can't be edited or deleted,
+      not even by an admin. Passwords and PINs are never written here.
+    </p>
+    {% if entries %}
+    <table class="data-table">
+      <thead><tr><th>When</th><th>Who</th><th>Area</th><th>What happened</th><th></th></tr></thead>
+      <tbody>
+        {% for e in entries %}
+        <tr>
+          <td class="text-muted" style="white-space:nowrap">{{ e.created_at[:16] }}</td>
+          <td>{{ e.actor_name }}</td>
+          <td><span class="badge {% if e.action.endswith('.delete') %}badge--danger{% elif e.category == 'user' or e.category == 'settings' %}badge--pending{% endif %}">{{ category_names.get(e.category, e.category) }}</span></td>
+          <td>{{ e.summary }}</td>
+          <td>
+            {% if e.det %}
+            <details style="cursor:pointer">
+              <summary class="btn btn-xs btn-ghost">details</summary>
+              <div style="margin-top:0.5rem;font-size:0.8rem;">
+                {% if e.det.changes %}
+                <table class="data-table">
+                  <thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead>
+                  <tbody>
+                    {% for field, pair in e.det.changes.items() %}
+                    <tr><td>{{ field|replace('_', ' ') }}</td><td>{{ pair[0] or '—' }}</td><td>{{ pair[1] or '—' }}</td></tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+                {% else %}
+                <table class="data-table">
+                  <tbody>
+                    {% for field, val in (e.det.snapshot or e.det).items() %}
+                    <tr><td>{{ field|replace('_', ' ') }}</td><td>{{ '—' if val is none or val == '' else val }}</td></tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+                {% endif %}
+              </div>
+            </details>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-state">Nothing logged{% if query %} for these filters{% endif %} yet.</p>
+    {% endif %}
+
+    {% if pages > 1 %}
+    <div style="display:flex;gap:0.5rem;justify-content:center;margin-top:1.25rem;flex-wrap:wrap;">
+      {% if page > 1 %}
+      <a href="{{ url_for('audit_log', page=page-1, **query) }}" class="btn btn-ghost btn-sm">← Newer</a>
+      {% endif %}
+      <span style="align-self:center;font-size:0.85rem;color:var(--text-muted);">Page {{ page }} of {{ pages }}</span>
+      {% if page < pages %}
+      <a href="{{ url_for('audit_log', page=page+1, **query) }}" class="btn btn-ghost btn-sm">Older →</a>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -5,6 +5,7 @@ app.py — All Flask routes for BarBoard
 import io
 import csv
 import os
+import json
 import hmac
 import calendar
 import secrets
@@ -248,6 +249,48 @@ def _setup_allowed_here() -> bool:
     return request.remote_addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
 
+#
+# //Audit log helpers (who did what — see /audit-log)//
+#
+
+def audit(action, summary, *, type=None, id=None, label=None, details=None):
+    """Record an action by the logged-in user ('System' when nobody is logged in)."""
+    u = g.get("user")
+    db.log_audit(u["id"] if u else None, u["full_name"] if u else "System",
+                 action, summary, type, id, label, details)
+
+
+def _norm(v):
+    if v is None:
+        return ""
+    if isinstance(v, float):
+        return f"{v:g}"
+    return str(v)
+
+
+def _changes(before, after, fields):
+    """{field: [old, new]} for the fields whose value really changed."""
+    out = {}
+    for f in fields:
+        a, b = _norm(before.get(f)), _norm(after.get(f))
+        if a != b:
+            out[f] = [a, b]
+    return out
+
+
+def _changes_text(ch):
+    return "; ".join(f"{k.replace('_', ' ')}: {o or '—'} → {n or '—'}" for k, (o, n) in ch.items())
+
+
+def _uname(user_id):
+    u = db.get_user_by_id(user_id) if user_id else None
+    return u["full_name"] if u else "Unassigned"
+
+
+def _shift_text(sh):
+    return f"{sh['day_date']} {sh['start_time']}–{sh['end_time']} {sh['role_label'] or ''}".strip()
+
+
 @app.route("/setup", methods=["GET", "POST"])
 @limiter.limit("10 per minute")
 def setup():
@@ -277,6 +320,8 @@ def setup():
                 _setup_done = True
                 return redirect(url_for("login"))
             _setup_done = True
+            db.log_audit(new_id, full_name, "system.setup", f"First-run setup: owner account '{username}' created",
+                         "user", new_id, full_name)
             session.clear()
             session.permanent = True
             session["user_id"] = new_id
@@ -400,6 +445,8 @@ def change_password():
             flash("Passwords do not match.", "error")
         else:
             db.update_user_password(g.user["id"], new_pw)
+            audit("user.password_change", f"{g.user['full_name']} changed their own password",
+                  type="user", id=g.user["id"], label=g.user["full_name"])
             flash("Password updated successfully.", "success")
             return redirect(url_for("dashboard"))
     return render_template("change_password.html")
@@ -565,6 +612,19 @@ def edit_time_record(record_id):
         break_mins = int(request.form.get("break_mins", 0) or 0)
         notes = request.form.get("notes", "")
         db.edit_time_record(record_id, clock_in, clock_out, break_mins, notes, g.user["id"])
+        # //Log what really changed (the form uses 'T' and no seconds, the DB does not)//
+        _t = lambda v: (v or "").replace("T", " ")[:16]
+        ch = _changes(
+            {"clock_in": _t(record["clock_in"]), "clock_out": _t(record["clock_out"]),
+             "break_mins": record["break_mins"] or 0, "notes": record["notes"] or ""},
+            {"clock_in": _t(clock_in), "clock_out": _t(clock_out),
+             "break_mins": break_mins, "notes": notes},
+            ("clock_in", "clock_out", "break_mins", "notes"))
+        if ch:
+            who = _uname(record["user_id"])
+            audit("time_record.edit", f"Edited {who}'s time record #{record_id} ({_t(record['clock_in'])[:10]}): {_changes_text(ch)}",
+                  type="time_record", id=record_id, label=f"{who} · {_t(record['clock_in'])[:10]}",
+                  details={"changes": ch})
         flash("Time record updated.", "success")
         return redirect(url_for("timeclock_admin"))
 
@@ -574,7 +634,15 @@ def edit_time_record(record_id):
 @app.route("/timeclock/delete/<int:record_id>", methods=["POST"])
 @role_required("admin")
 def delete_time_record(record_id):
+    with db.get_conn() as conn:
+        rec = conn.execute("SELECT * FROM time_records WHERE id=?", (record_id,)).fetchone()
     db.delete_time_record(record_id)
+    if rec:
+        who = _uname(rec["user_id"])
+        audit("time_record.delete",
+              f"Deleted {who}'s time record #{record_id}: {(rec['clock_in'] or '').replace('T', ' ')[:16]} → {(rec['clock_out'] or 'still open').replace('T', ' ')[:16]}",
+              type="time_record", id=record_id, label=f"{who} · {(rec['clock_in'] or '')[:10]}",
+              details={"snapshot": dict(rec)})
     flash("Record deleted.", "success")
     return redirect(url_for("timeclock_admin"))
 
@@ -708,7 +776,14 @@ def add_shift():
         if user_id and db.on_approved_leave(user_id, day_date):
             warnings.append("⚠ Approved time off: this employee is on approved leave that day.")
 
-        db.create_shift(user_id, week_start, day_date, start_time, end_time, role_label, notes, g.user["id"])
+        new_id = db.create_shift(user_id, week_start, day_date, start_time, end_time, role_label, notes, g.user["id"])
+        _new = {"day_date": day_date, "start_time": start_time, "end_time": end_time, "role_label": role_label}
+        audit("shift.create", f"Added shift #{new_id} ({_shift_text(_new)}) for {_uname(user_id)}"
+                              + (" — with warnings" if warnings else ""),
+              type="shift", id=new_id, label=_shift_text(_new),
+              details={"snapshot": {"assigned_to": _uname(user_id), "date": day_date, "start": start_time,
+                                    "end": end_time, "role": role_label, "notes": notes},
+                       **({"warnings": [w.lstrip("⚠ ") for w in warnings]} if warnings else {})})
         for w in warnings:
             flash(w, "warning")
         flash("Shift created.", "success")
@@ -759,6 +834,15 @@ def edit_shift(shift_id):
             flash("⚠ Approved time off: this employee is on approved leave that day.", "warning")
 
         db.update_shift(shift_id, user_id, day_date, start_time, end_time, role_label, notes)
+        ch = _changes(
+            {"assigned_to": _uname(shift["user_id"]), "date": shift["day_date"], "start": shift["start_time"],
+             "end": shift["end_time"], "role": shift["role_label"], "notes": shift["notes"]},
+            {"assigned_to": _uname(user_id), "date": day_date, "start": start_time,
+             "end": end_time, "role": role_label, "notes": notes},
+            ("assigned_to", "date", "start", "end", "role", "notes"))
+        if ch:
+            audit("shift.edit", f"Edited shift #{shift_id} ({_shift_text(shift)}): {_changes_text(ch)}",
+                  type="shift", id=shift_id, label=_shift_text(shift), details={"changes": ch})
         flash("Shift updated.", "success")
         return redirect(url_for("schedule", month=day_date[:7]))
 
@@ -783,6 +867,9 @@ def delete_shift(shift_id):
     shift = db.get_shift_by_id(shift_id)
     month = shift["day_date"][:7] if shift else date.today().strftime("%Y-%m")
     db.delete_shift(shift_id)
+    if shift:
+        audit("shift.delete", f"Deleted shift #{shift_id}: {_shift_text(shift)} ({_uname(shift['user_id'])})",
+              type="shift", id=shift_id, label=_shift_text(shift), details={"snapshot": dict(shift)})
     flash("Shift deleted.", "success")
     return redirect(url_for("schedule", month=month))
 
@@ -845,6 +932,11 @@ def edit_template(template_id):
                     flash("Invalid month.", "error")
                     return redirect(url_for("edit_template", template_id=template_id))
                 ids, skipped = db.apply_template_to_month(template_id, year, month, g.user["id"])
+                if ids or skipped:
+                    audit("shift.template", f"Applied template '{tmpl['name']}' to {month_str}: "
+                                            f"{len(ids)} shift(s) created, {skipped} skipped (already existed)",
+                          type="template", id=template_id, label=tmpl["name"],
+                          details={"month": month_str, "created": len(ids), "skipped": skipped, "shift_ids": ids})
                 msg = f"Created {len(ids)} shift(s) for {month_str}."
                 if skipped:
                     msg += f" Skipped {skipped} slot(s) that already had a matching shift."
@@ -987,6 +1079,10 @@ def review_swap(swap_id):
         flash("Waiting for the target employee to accept this swap first.", "warning")
         return redirect(url_for("swaps"))
     db.review_swap_request(swap_id, status, g.user["id"])
+    if swap:
+        audit("swap.review", f"{(status or '').title()} swap request #{swap_id}: {_uname(swap['requester_id'])} ↔ {_uname(swap['target_id'])}",
+              type="swap", id=swap_id, label=f"{_uname(swap['requester_id'])} ↔ {_uname(swap['target_id'])}",
+              details={"status": status})
     flash(f"Swap request {status}.", "success")
     return redirect(url_for("swaps"))
 
@@ -1046,10 +1142,24 @@ def withdraw_open_shift_claim(claim_id):
     return redirect(url_for("open_shifts"))
 
 
+def _audit_claim(verb, claim_id):
+    with db.get_conn() as conn:
+        c = conn.execute("SELECT * FROM shift_claims WHERE id=?", (claim_id,)).fetchone()
+    sh = db.get_shift_by_id(c["shift_id"]) if c else None
+    if not (c and sh):
+        return
+    who = _uname(c["user_id"])
+    past = {"approve": "Approved", "reject": "Declined", "reconsider": "Reopened"}[verb]
+    audit(f"claim.{verb}", f"{past} {who}'s claim for the shift {_shift_text(sh)}",
+          type="claim", id=claim_id, label=f"{who} → {_shift_text(sh)}")
+
+
 @app.route("/open-shifts/claims/<int:claim_id>/approve", methods=["POST"])
 @role_required(*MANAGER_ROLES)
 def approve_open_shift_claim(claim_id):
     ok, msg = db.approve_shift_claim(claim_id, g.user["id"])
+    if ok:
+        _audit_claim("approve", claim_id)
     flash(msg, "success" if ok else "warning")
     return redirect(url_for("open_shifts"))
 
@@ -1058,6 +1168,8 @@ def approve_open_shift_claim(claim_id):
 @role_required(*MANAGER_ROLES)
 def reconsider_open_shift_claim(claim_id):
     ok, msg = db.reconsider_shift_claim(claim_id, g.user["id"])
+    if ok:
+        _audit_claim("reconsider", claim_id)
     flash(msg, "success" if ok else "warning")
     return redirect(url_for("open_shifts"))
 
@@ -1066,6 +1178,7 @@ def reconsider_open_shift_claim(claim_id):
 @role_required(*MANAGER_ROLES)
 def reject_open_shift_claim(claim_id):
     if db.reject_shift_claim(claim_id, g.user["id"]):
+        _audit_claim("reject", claim_id)
         flash("Claim declined.", "success")
     else:
         flash("That claim was already handled.", "warning")
@@ -1110,6 +1223,9 @@ def new_user():
             db.create_user(username, password, full_name, role, email, phone, pin, hourly_rate)
             new_u = db.get_user_by_username(username)
             db.set_user_certs(new_u["id"], certs)
+            audit("user.create", f"Created account '{username}' ({full_name}), role {role}",
+                  type="user", id=new_u["id"], label=full_name,
+                  details={"role": role, "hourly_rate": hourly_rate, "certs": certs})
             flash(f"User '{full_name}' created.", "success")
             return redirect(url_for("users"))
 
@@ -1172,7 +1288,20 @@ def edit_user(user_id):
         if not db.update_user(user_id, full_name, role, email, phone, pin, active, hourly_rate):
             flash("Cannot change this account — it is the only active admin.", "error")
             return redirect(url_for("users"))
+        old_certs = sorted(db.get_user_certs(user_id))
         db.set_user_certs(user_id, certs)
+        ch = _changes(
+            {"name": user["full_name"], "role": user["role"], "email": user["email"], "phone": user["phone"],
+             "hourly_rate": float(user["hourly_rate"] or 0), "active": user["active"],
+             "certifications": ", ".join(old_certs)},
+            {"name": full_name, "role": role, "email": email, "phone": phone,
+             "hourly_rate": hourly_rate, "active": active, "certifications": ", ".join(sorted(certs))},
+            ("name", "role", "email", "phone", "hourly_rate", "active", "certifications"))
+        if _norm(user["pin"]) != _norm(pin):
+            ch["pin"] = ["(hidden)", "changed"]       # //never write the PIN itself to the log//
+        if ch:
+            audit("user.edit", f"Edited {user['full_name']}'s account: {_changes_text(ch)}",
+                  type="user", id=user_id, label=user["full_name"], details={"changes": ch})
         flash("User updated.", "success")
         return redirect(url_for("users"))
 
@@ -1205,6 +1334,8 @@ def deactivate_user(user_id):
     if not db.deactivate_user(user_id):
         flash("Cannot deactivate — this is the only active admin account.", "error")
         return redirect(url_for("users"))
+    audit("user.deactivate", f"Deactivated {user['full_name']}'s account",
+          type="user", id=user_id, label=user["full_name"])
     flash(f"{user['full_name']} has been deactivated. Their shift history is preserved.", "success")
     return redirect(url_for("users"))
 
@@ -1221,6 +1352,10 @@ def delete_user(user_id):
         if not user:
             flash("User not found.", "error")
         elif db.delete_user(user_id):
+            audit("user.delete", f"Permanently deleted {name}'s account ({user['username']}, {user['role']})",
+                  type="user", id=user_id, label=name,
+                  details={"snapshot": {"username": user["username"], "full_name": name, "role": user["role"],
+                                        "hourly_rate": user["hourly_rate"]}})
             flash(f"{name} permanently deleted.", "success")
         else:
             flash("Cannot delete — this is the only active admin account.", "error")
@@ -1539,6 +1674,8 @@ def reset_pin(user_id):
         flash("User not found.", "error")
     else:
         db.reset_user_pin(user_id)
+        audit("user.reset_pin", f"Cleared {user['full_name']}'s PIN",
+              type="user", id=user_id, label=user["full_name"])
         flash(f"PIN cleared for {user['full_name']}.", "success")
     return redirect(url_for("users"))
 
@@ -1559,6 +1696,8 @@ def reset_user_password(user_id):
         flash("New password must be at least 6 characters.", "error")
         return redirect(url_for("edit_user", user_id=user_id))
     db.update_user_password(user_id, new_password)
+    audit("user.reset_password", f"Reset {user['full_name']}'s password",
+          type="user", id=user_id, label=user["full_name"])
     flash(f"Password reset for {user['full_name']}.", "success")
     return redirect(url_for("edit_user", user_id=user_id))
 
@@ -1614,6 +1753,12 @@ def new_writeup():
         else:
             _, suspended = db.create_writeup(user_id, g.user["id"], reason)
             name = target["full_name"]
+            audit("writeup.create", f"Issued a write-up to {name}", type="writeup", label=name,
+                  details={"reason": reason})
+            if suspended:
+                db.log_audit(None, "System", "user.auto_suspend",
+                             f"{name}'s account was suspended automatically (write-up threshold reached)",
+                             "user", user_id, name)
             if suspended:
                 flash(
                     f"Writeup issued for {name}. Account has been automatically suspended (threshold reached).",
@@ -1629,7 +1774,11 @@ def new_writeup():
 @app.route("/writeups/<int:writeup_id>/delete", methods=["POST"])
 @role_required("admin")
 def delete_writeup(writeup_id):
+    w = db.get_writeup(writeup_id)
     db.delete_writeup(writeup_id, g.user["id"])
+    if w:
+        audit("writeup.delete", f"Removed a write-up for {_uname(w['user_id'])}", type="writeup", id=writeup_id,
+              label=_uname(w["user_id"]), details={"snapshot": dict(w)})
     flash("Writeup removed.", "success")
     return redirect(url_for("writeups"))
 
@@ -1666,7 +1815,11 @@ def confirm_writeup(writeup_id):
         else:
             target = db.get_user_by_id(user_id)
             name = target["full_name"] if target else "Staff member"
+            audit("writeup.confirm", f"Confirmed a write-up draft for {name}", type="writeup", id=writeup_id, label=name)
             if suspended:
+                db.log_audit(None, "System", "user.auto_suspend",
+                             f"{name}'s account was suspended automatically (write-up threshold reached)",
+                             "user", user_id, name)
                 flash(f"Writeup confirmed for {name}. Account has been automatically suspended (threshold reached).", "warning")
             else:
                 flash(f"Writeup confirmed for {name}.", "success")
@@ -1677,7 +1830,10 @@ def confirm_writeup(writeup_id):
 @role_required(*MANAGER_ROLES)
 def dismiss_writeup(writeup_id):
     if _draft_for_review(writeup_id):
+        _w = db.get_writeup(writeup_id)
         db.dismiss_writeup(writeup_id, g.user["id"])
+        audit("writeup.dismiss", f"Dismissed a write-up draft for {_uname(_w['user_id']) if _w else 'a staff member'}",
+              type="writeup", id=writeup_id, label=_uname(_w["user_id"]) if _w else None)
         flash("Draft dismissed. No writeup was issued.", "success")
     return _review_redirect()
 
@@ -1728,6 +1884,8 @@ def unlock_user(user_id):
         flash("User not found.", "error")
     else:
         db.unlock_user(user_id)
+        audit("user.unlock", f"Unlocked {user['full_name']}'s suspended account",
+              type="user", id=user_id, label=user["full_name"])
         flash(f"{user['full_name']}'s account has been unlocked.", "success")
     return redirect(url_for("users"))
 
@@ -1769,6 +1927,10 @@ def api_shift_move():
         shift["role_label"],
         shift["notes"] or "",
     )
+    if new_date != shift["day_date"]:
+        audit("shift.move", f"Moved shift #{shift_id} ({_shift_text(shift)}, {_uname(shift['user_id'])}) to {new_date}",
+              type="shift", id=shift_id, label=_shift_text(shift),
+              details={"changes": {"date": [shift["day_date"], new_date]}})
     return jsonify({"ok": True, "new_month": new_date[:7]})
 
 
@@ -1786,6 +1948,7 @@ DEVICE_COOKIE_MAX = 60 * 60 * 24 * 365 * 5   # 5 years
 def register_device():
     label = request.form.get("label", "").strip() or "Unnamed Device"
     raw   = db.register_trusted_device(label, g.user["id"])
+    audit("device.register", f"Registered trusted device '{label}'", type="device", label=label)
     flash(
         f"Device '{label}' registered. The token has been set in this browser's cookie. "
         "The raw token is shown once — copy it if you need it elsewhere.",
@@ -1805,7 +1968,11 @@ def register_device():
 @app.route("/settings/devices/<int:device_id>/revoke", methods=["POST"])
 @role_required("admin")
 def revoke_device(device_id):
+    _dev = next((d for d in db.get_trusted_devices() if d["id"] == device_id), None)
     ok = db.revoke_trusted_device(device_id)
+    if ok:
+        audit("device.revoke", f"Revoked trusted device '{_dev['label'] if _dev else device_id}'",
+              type="device", id=device_id, label=_dev["label"] if _dev else None)
     flash("Device revoked." if ok else "Device not found.", "success" if ok else "error")
     resp = make_response(redirect(url_for("settings")))
     # //Clear the cookie on the current browser too (won't affect other devices)//
@@ -1849,8 +2016,17 @@ def time_off():
 def review_time_off(req_id):
     status      = request.form.get("status")
     admin_notes = request.form.get("admin_notes", "").strip()
+    with db.get_conn() as conn:
+        _lr = conn.execute("SELECT * FROM leave_requests WHERE id=?", (req_id,)).fetchone()
     freed = db.review_leave_request(req_id, status, g.user["id"], admin_notes,
                                     link=url_for("time_off"))
+    if freed is not None and _lr:
+        who = _uname(_lr["user_id"])
+        audit("leave.review", f"{(status or '').title()} {who}'s {_lr['request_type']} request "
+                              f"({_lr['date_from']} → {_lr['date_to']})"
+                              + (f"; {freed} shift(s) unassigned" if freed else ""),
+              type="leave", id=req_id, label=who,
+              details={"status": status, "notes": admin_notes, "shifts_unassigned": freed})
     if freed is None:
         flash("Request not found or already reviewed.", "error")
     elif freed:
@@ -1858,6 +2034,46 @@ def review_time_off(req_id):
     else:
         flash(f"Request {status}.", "success")
     return redirect(url_for("time_off"))
+
+
+@app.route("/audit-log")
+@role_required("admin")
+def audit_log():
+    """Who changed what. Read-only: nothing in the app can edit or delete an entry."""
+    page     = max(1, request.args.get("page", 1, type=int) or 1)
+    category = request.args.get("category", "")
+    if category not in dict(db.AUDIT_CATEGORIES):
+        category = ""
+    actor_id = request.args.get("actor", type=int)
+    q        = request.args.get("q", "").strip()[:100]
+
+    def _day(name):
+        v = request.args.get(name, "").strip()
+        try:
+            return date.fromisoformat(v).isoformat()
+        except ValueError:
+            return ""
+    date_from, date_to = _day("from"), _day("to")
+
+    per_page = 50
+    rows, total = db.get_audit_log(category, actor_id, q, date_from, date_to, page, per_page)
+    entries = []
+    for r in rows:
+        e = dict(r)
+        try:
+            e["det"] = json.loads(r["details"]) if r["details"] else None
+        except ValueError:
+            e["det"] = None
+        e["category"] = (r["action"] or "").split(".")[0]
+        entries.append(e)
+    filters = {"category": category, "actor": actor_id or "", "q": q, "from": date_from, "to": date_to}
+    return render_template(
+        "audit_log.html", entries=entries, total=total, page=page, per_page=per_page,
+        pages=max(1, (total + per_page - 1) // per_page), filters=filters,
+        categories=db.AUDIT_CATEGORIES, category_names=dict(db.AUDIT_CATEGORIES),
+        actors=db.get_audit_actors(),
+        query={k: v for k, v in filters.items() if v != ""},
+    )
 
 
 @app.route("/settings", methods=["GET"])
@@ -1868,21 +2084,32 @@ def settings():
                            payroll=db.get_payroll_rules(), ot_rule=db.describe_payroll_rules())
 
 
+def _audit_settings(section, before, after, fields):
+    ch = _changes(before, after, fields)
+    if ch:
+        audit("settings.update", f"Changed {section} settings: {_changes_text(ch)}",
+              type="settings", label=section, details={"changes": ch})
+
+
 @app.route("/settings/save", methods=["POST"])
 @role_required("admin")
 def save_settings():
     section = request.form.get("section")
     current = db.get_writeup_settings()
     try:
+        before_pay = db.get_payroll_rules()
         if section == "writeups":
             threshold        = int(request.form.get("suspension_threshold", current["suspension_threshold"]))
             enabled          = bool(request.form.get("suspension_enabled"))
             lateness_minutes = int(request.form.get("lateness_minutes", current["lateness_minutes"]))
             db.update_writeup_settings(threshold, enabled, current["noshow_buffer_minutes"], lateness_minutes)
+            _audit_settings("write-up", current, db.get_writeup_settings(),
+                            ("suspension_threshold", "suspension_enabled", "lateness_minutes"))
             flash("Writeup settings saved.", "success")
         elif section == "noshow":
             buffer = int(request.form.get("noshow_buffer_minutes", current["noshow_buffer_minutes"]))
             db.update_writeup_settings(current["suspension_threshold"], current["suspension_enabled"], buffer, current["lateness_minutes"])
+            _audit_settings("no-show", current, db.get_writeup_settings(), ("noshow_buffer_minutes",))
             flash("No-show settings saved.", "success")
         elif section == "payroll":
             db.update_payroll_rules(
@@ -1890,6 +2117,8 @@ def save_settings():
                 request.form.get("daily_ot_hours", "") or 0,
                 request.form.get("ot_multiplier", ""),
             )
+            _audit_settings("payroll & overtime", before_pay, db.get_payroll_rules(),
+                            ("weekly_ot_hours", "daily_ot_hours", "ot_multiplier"))
             flash("Payroll & overtime settings saved.", "success")
     except (ValueError, KeyError):
         flash("Invalid value — settings not saved.", "error")

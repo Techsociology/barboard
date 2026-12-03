@@ -194,6 +194,10 @@ class _Handler(BaseHTTPRequestHandler):
         db.update_user_password(tgt["id"], pw)
         db.clear_login_failures(tgt["id"])          # also lifts a failed-login lockout
         reactivated = not tgt["active"]
+        db.log_audit(None, "System (command line)", "user.reset_password",
+                     f"Password reset for '{tgt['username']}' with --reset-password"
+                     + (" (suspended account re-activated)" if reactivated else ""),
+                     "user", tgt["id"], tgt["full_name"] if "full_name" in tgt.keys() else tgt["username"])
         if reactivated:
             with db.get_conn() as conn:
                 conn.execute("UPDATE users SET active=1 WHERE id=?", (tgt["id"],))

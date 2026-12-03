@@ -13,6 +13,7 @@ from collections import defaultdict
 from datetime import datetime, date, timedelta
 import calendar
 import json
+import logging
 
 #
 # //Connection helper//
@@ -213,6 +214,27 @@ CREATE TABLE IF NOT EXISTS tip_audit_log (
     snapshot    TEXT,              -- JSON of the tip_record + distributions at that moment
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    actor_id     INTEGER,                -- no FK on purpose: the entry must outlive the user
+    actor_name   TEXT NOT NULL,          -- name at the time ("System" for automatic / command-line actions)
+    action       TEXT NOT NULL,          -- 'category.verb', e.g. 'time_record.edit'
+    target_type  TEXT,
+    target_id    INTEGER,
+    target_label TEXT,                   -- readable name of what was changed (kept even if it is deleted later)
+    summary      TEXT NOT NULL,          -- one human-readable line
+    details      TEXT                    -- JSON: {"changes": {field: [old, new]}} or a snapshot
+);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_action  ON audit_log(action);
+CREATE INDEX IF NOT EXISTS idx_audit_actor   ON audit_log(actor_id);
+-- // Append-only: the app (or a bug in it) can never edit or remove an entry //
+CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
 
 CREATE TABLE IF NOT EXISTS shift_fair_tracking (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2044,6 +2066,92 @@ def get_tip_distributions(tip_id):
                WHERE td.tip_id=?
                ORDER BY td.share DESC, u.full_name""",
             (tip_id,),
+        ).fetchall()
+
+
+#
+# //Audit log (who changed what)//
+#
+
+AUDIT_CATEGORIES = [
+    ("time_record", "Time records"),
+    ("user",        "Accounts"),
+    ("settings",    "Settings"),
+    ("leave",       "Time off"),
+    ("swap",        "Swaps"),
+    ("claim",       "Open shifts"),
+    ("shift",       "Schedule"),
+    ("writeup",     "Write-ups"),
+    ("device",      "Devices"),
+    ("system",      "System"),
+]
+
+
+def log_audit(actor_id, actor_name, action, summary, target_type=None, target_id=None,
+              target_label=None, details=None):
+    """Append one audit entry. Never raises: a failure here must not break the action
+    that was just carried out (it is logged to barboard.log instead)."""
+    try:
+        blob = None
+        if details is not None:
+            blob = json.dumps(details, ensure_ascii=False, default=str)[:8000]
+        with get_conn() as conn:
+            conn.execute(
+                """INSERT INTO audit_log (actor_id, actor_name, action, target_type, target_id,
+                                          target_label, summary, details)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (actor_id, actor_name or "System", action, target_type, target_id,
+                 target_label, (summary or action)[:500], blob),
+            )
+            conn.commit()
+        return True
+    except Exception:
+        logging.exception("audit log write failed (%s)", action)
+        return False
+
+
+def _audit_where(category=None, actor_id=None, q=None, date_from=None, date_to=None):
+    where, params = [], []
+    if category:
+        where.append("action LIKE ? ESCAPE '\\'")
+        params.append(category.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + ".%")
+    if actor_id:
+        where.append("actor_id = ?")
+        params.append(actor_id)
+    if q:
+        needle = q.strip().lower()
+        where.append("(instr(lower(summary),?)>0 OR instr(lower(COALESCE(target_label,'')),?)>0 "
+                     "OR instr(lower(actor_name),?)>0)")
+        params += [needle, needle, needle]
+    if date_from:
+        where.append("substr(created_at,1,10) >= ?")
+        params.append(date_from)
+    if date_to:
+        where.append("substr(created_at,1,10) <= ?")
+        params.append(date_to)
+    return ("WHERE " + " AND ".join(where)) if where else "", params
+
+
+def get_audit_log(category=None, actor_id=None, q=None, date_from=None, date_to=None,
+                  page=1, per_page=50):
+    """Newest first. Returns (rows, total_matching)."""
+    clause, params = _audit_where(category, actor_id, q, date_from, date_to)
+    page = max(1, int(page or 1))
+    with get_conn() as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM audit_log {clause}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT * FROM audit_log {clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+            params + [per_page, (page - 1) * per_page],
+        ).fetchall()
+    return rows, total
+
+
+def get_audit_actors():
+    """(actor_id, name) pairs that appear in the log, for the filter drop-down."""
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT actor_id, actor_name FROM audit_log WHERE actor_id IS NOT NULL "
+            "GROUP BY actor_id ORDER BY MAX(id) DESC"
         ).fetchall()
 
 
