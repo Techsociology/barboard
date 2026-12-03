@@ -93,6 +93,34 @@
       </div>
     </form>
     <p class="text-muted" style="margin:0;font-size:0.85rem;">Currently: {{ ot_rule }}.</p>
+
+    <hr style="border:0;border-top:1px solid var(--border,#3a3128);margin:1.5rem 0;">
+    <h3 style="margin:0 0 0.5rem;font-size:1rem;">🔒 Payroll lock</h3>
+    <p class="text-muted" style="margin-bottom:1rem;">
+      After you have paid a period, lock it. Time records that started on or before the locked day can no longer be
+      edited or deleted (and their staff accounts can't be deleted) until you unlock. Weeks run Monday–Sunday, so lock through a Sunday
+      to freeze whole weeks. Every lock, unlock and blocked attempt appears in the Audit Log.
+    </p>
+    {% if locked_through %}
+    <p style="margin-bottom:1rem;"><span class="badge badge--pending">🔒 Locked through {{ locked_through }}</span></p>
+    {% else %}
+    <p class="text-muted" style="margin-bottom:1rem;">Nothing is locked right now.</p>
+    {% endif %}
+    <form method="post" action="{{ url_for('save_settings') }}" style="display:flex;gap:1rem;align-items:flex-end;flex-wrap:wrap;">
+      <input type="hidden" name="section" value="payroll_lock">
+      <div class="field-group" style="margin:0;min-width:220px;">
+        <label class="field-label">Lock through (last day)</label>
+        <input type="date" name="locked_through" class="field-input" value="{{ lock_suggestion }}" max="{{ lock_max }}" required>
+        <span class="field-hint">Yesterday or earlier. An earlier date than the current lock re-opens the days after it.</span>
+      </div>
+      <div class="form-actions" style="margin:0 0 1.6rem;">
+        <button type="submit" name="action" value="lock" class="btn btn-primary">Set lock</button>
+        {% if locked_through %}
+        <button type="submit" name="action" value="unlock" class="btn btn-ghost" formnovalidate
+                onclick="return confirm('Unlock all payroll periods? Paid time records will become editable again.')">Unlock everything</button>
+        {% endif %}
+      </div>
+    </form>
   </div>
 </div>
 

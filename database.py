@@ -279,7 +279,8 @@ CREATE TABLE IF NOT EXISTS payroll_settings (
     id              INTEGER PRIMARY KEY DEFAULT 1,
     weekly_ot_hours REAL NOT NULL DEFAULT 40,    -- overtime after this many hours per Mon-Sun week (0 = no weekly overtime)
     daily_ot_hours  REAL NOT NULL DEFAULT 0,     -- overtime after this many hours in one day (0 = off)
-    ot_multiplier   REAL NOT NULL DEFAULT 1.5    -- pay multiplier for overtime hours
+    ot_multiplier   REAL NOT NULL DEFAULT 1.5,   -- pay multiplier for overtime hours
+    locked_through  TEXT                         -- payroll lock: time records starting on/before this day (YYYY-MM-DD) are frozen
 );
 
 CREATE TABLE IF NOT EXISTS writeups (
@@ -333,6 +334,9 @@ def init_db():
         # //Seed payroll/overtime rules (40 h/week, no daily limit, 1.5x) if missing//
         conn.execute("INSERT OR IGNORE INTO payroll_settings (id) VALUES (1)")
         # //Live migrations for columns added after initial release//
+        _pay_cols = {r["name"] for r in conn.execute("PRAGMA table_info(payroll_settings)").fetchall()}
+        if "locked_through" not in _pay_cols:
+            conn.execute("ALTER TABLE payroll_settings ADD COLUMN locked_through TEXT")
         _user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "hourly_rate" not in _user_cols:
             conn.execute("ALTER TABLE users ADD COLUMN hourly_rate REAL NOT NULL DEFAULT 0")
@@ -498,7 +502,11 @@ def deactivate_user(user_id):
 def delete_user(user_id):
     """Hard-delete. Use only when a permanent purge is explicitly needed."""
     with get_conn() as conn:
-        cur = conn.execute("DELETE FROM users WHERE id=? AND " + _NOT_LAST_ADMIN, (user_id,))
+        cur = conn.execute(
+            "DELETE FROM users WHERE id=? AND " + _NOT_LAST_ADMIN +
+            # //time records cascade-delete with the user: never wipe a paid/locked period//
+            f" AND NOT EXISTS (SELECT 1 FROM time_records t WHERE t.user_id=users.id AND date(t.clock_in) <= {_LOCK_SQL})",
+            (user_id,))
         conn.commit()
         return cur.rowcount == 1
 
@@ -1039,19 +1047,26 @@ def get_time_records(user_id=None, start_date=None, end_date=None):
 
 
 def edit_time_record(record_id, clock_in, clock_out, break_mins, notes, edited_by):
+    """Returns False (nothing changed) if the record, or the date it would move to, is in a
+    locked pay period, or the new start time is not a valid date."""
     now = datetime.utcnow().isoformat()
     with get_conn() as conn:
-        conn.execute(
-            "UPDATE time_records SET clock_in=?,clock_out=?,break_mins=?,notes=?,edited_by=?,edited_at=? WHERE id=?",
-            (clock_in, clock_out, break_mins, notes, edited_by, now, record_id),
+        cur = conn.execute(
+            "UPDATE time_records SET clock_in=?,clock_out=?,break_mins=?,notes=?,edited_by=?,edited_at=? "
+            f"WHERE id=? AND date(clock_in) > {_LOCK_SQL} AND date(?) > {_LOCK_SQL}",
+            (clock_in, clock_out, break_mins, notes, edited_by, now, record_id, clock_in),
         )
         conn.commit()
+        return cur.rowcount == 1
 
 
 def delete_time_record(record_id):
+    """Returns False (nothing deleted) if the record is in a locked pay period."""
     with get_conn() as conn:
-        conn.execute("DELETE FROM time_records WHERE id=?", (record_id,))
+        cur = conn.execute(
+            f"DELETE FROM time_records WHERE id=? AND date(clock_in) > {_LOCK_SQL}", (record_id,))
         conn.commit()
+        return cur.rowcount == 1
 
 
 def calc_hours(record) -> float:
@@ -1412,6 +1427,66 @@ def update_payroll_rules(weekly_hours, daily_hours, multiplier):
             (weekly, daily, mult),
         )
         conn.commit()
+
+
+#
+# //Payroll lock: freeze time records once a pay period has been paid//
+#
+
+# //SQL snippet: the locked-through day, or '' when nothing is locked (every date is greater than '')//
+_LOCK_SQL = "COALESCE((SELECT locked_through FROM payroll_settings WHERE id=1), '')"
+
+
+def get_locked_through():
+    """'YYYY-MM-DD' (records starting on or before it are frozen) or None."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT locked_through FROM payroll_settings WHERE id=1").fetchone()
+    return (row["locked_through"] or None) if row else None
+
+
+def is_date_locked(day):
+    lock = get_locked_through()
+    return bool(lock and day and str(day).replace("T", " ")[:10] <= lock)
+
+
+def user_has_locked_records(user_id):
+    with get_conn() as conn:
+        return conn.execute(
+            f"SELECT 1 FROM time_records WHERE user_id=? AND date(clock_in) <= {_LOCK_SQL} LIMIT 1",
+            (user_id,),
+        ).fetchone() is not None
+
+
+def set_locked_through(day, today=None):
+    """Lock payroll through `day`, move the lock back, or (day empty/None) remove it.
+    Returns (True, None) or (False, reason)."""
+    today = today or date.today()
+    if day:
+        try:
+            d = date.fromisoformat(str(day).strip())
+        except ValueError:
+            return False, "That is not a valid date."
+        if d >= today:
+            return False, "You can only lock days that are already over (yesterday or earlier)."
+        day = d.isoformat()
+    else:
+        day = None
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")       # // check + write as one step //
+        if day:
+            open_rec = conn.execute(
+                """SELECT u.full_name, date(t.clock_in) AS d FROM time_records t
+                   JOIN users u ON u.id=t.user_id
+                   WHERE t.clock_out IS NULL AND date(t.clock_in) <= ? ORDER BY t.clock_in LIMIT 1""",
+                (day,),
+            ).fetchone()
+            if open_rec:
+                conn.rollback()
+                return False, (f"Cannot lock yet: {open_rec['full_name']} is still clocked in from "
+                               f"{open_rec['d']}. Close that record first.")
+        conn.execute("UPDATE payroll_settings SET locked_through=? WHERE id=1", (day,))
+        conn.commit()
+    return True, None
 
 
 def describe_payroll_rules(rules=None) -> str:
@@ -2082,6 +2157,7 @@ AUDIT_CATEGORIES = [
     ("claim",       "Open shifts"),
     ("shift",       "Schedule"),
     ("writeup",     "Write-ups"),
+    ("payroll",     "Payroll lock"),
     ("device",      "Devices"),
     ("system",      "System"),
 ]

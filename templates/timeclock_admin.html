@@ -8,6 +8,10 @@
     <h2 class="panel-title">🕐 Filter Records</h2>
   </div>
   <div class="panel-body">
+    {% if locked_through %}
+    <p style="margin:0 0 1rem;"><span class="badge badge--pending">🔒 Payroll locked through {{ locked_through }}</span>
+      <span class="text-muted">— earlier records can't be edited or deleted.</span></p>
+    {% endif %}
     <form method="get" class="filter-form">
       <div class="field-row">
         <div class="field-group">
@@ -131,11 +135,15 @@
             <td class="text-muted">{{ record.notes or '' }}</td>
             <td class="text-muted">{{ record.editor_name or '—' }}</td>
             <td class="actions-cell">
+              {% if locked_through and record.clock_in[:10] <= locked_through %}
+              <span class="text-muted" title="Payroll is locked through {{ locked_through }}">🔒 locked</span>
+              {% else %}
               <a href="{{ url_for('edit_time_record', record_id=record.id) }}" class="btn btn-xs btn-ghost">Edit</a>
               {% if g_user.role == 'admin' %}
               <form method="post" action="{{ url_for('delete_time_record', record_id=record.id) }}" style="display:inline" onsubmit="return confirm('Delete this record?')">
                 <button type="submit" class="btn btn-xs btn-danger">Del</button>
               </form>
+              {% endif %}
               {% endif %}
             </td>
           </tr>

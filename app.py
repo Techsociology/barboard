@@ -592,7 +592,18 @@ def timeclock_admin():
         end_date=end_date,
         sel_user=user_id,
         clocked_in=clocked_in,
+        locked_through=db.get_locked_through(),
     )
+
+
+def _blocked_by_lock(verb, rec):
+    """Tell the user, and keep a trace that someone tried to change paid hours."""
+    who = _uname(rec["user_id"])
+    day = (rec["clock_in"] or "").replace("T", " ")[:10]
+    lock = db.get_locked_through()
+    flash(f"🔒 Payroll is locked through {lock}. Unlock it in Settings first if this really needs to change.", "error")
+    audit("payroll.blocked", f"Blocked: tried to {verb} {who}'s time record #{rec['id']} ({day}) — payroll is locked through {lock}",
+          type="time_record", id=rec["id"], label=f"{who} · {day}")
 
 
 @app.route("/timeclock/edit/<int:record_id>", methods=["GET", "POST"])
@@ -605,13 +616,21 @@ def edit_time_record(record_id):
     if not record:
         flash("Record not found.", "error")
         return redirect(url_for("timeclock_admin"))
+    if db.is_date_locked(record["clock_in"]):
+        _blocked_by_lock("edit", record)
+        return redirect(url_for("timeclock_admin"))
 
     if request.method == "POST":
         clock_in  = request.form.get("clock_in")
         clock_out = request.form.get("clock_out") or None
         break_mins = int(request.form.get("break_mins", 0) or 0)
         notes = request.form.get("notes", "")
-        db.edit_time_record(record_id, clock_in, clock_out, break_mins, notes, g.user["id"])
+        if db.is_date_locked(clock_in):
+            flash(f"🔒 Payroll is locked through {db.get_locked_through()}: a record can't be moved into that period.", "error")
+            return redirect(url_for("edit_time_record", record_id=record_id))
+        if not db.edit_time_record(record_id, clock_in, clock_out, break_mins, notes, g.user["id"]):
+            flash("Could not save: check the start date and time.", "error")
+            return redirect(url_for("edit_time_record", record_id=record_id))
         # //Log what really changed (the form uses 'T' and no seconds, the DB does not)//
         _t = lambda v: (v or "").replace("T", " ")[:16]
         ch = _changes(
@@ -636,7 +655,11 @@ def edit_time_record(record_id):
 def delete_time_record(record_id):
     with db.get_conn() as conn:
         rec = conn.execute("SELECT * FROM time_records WHERE id=?", (record_id,)).fetchone()
-    db.delete_time_record(record_id)
+    if rec and db.is_date_locked(rec["clock_in"]):
+        _blocked_by_lock("delete", rec)
+        return redirect(url_for("timeclock_admin"))
+    if not db.delete_time_record(record_id):
+        rec = None
     if rec:
         who = _uname(rec["user_id"])
         audit("time_record.delete",
@@ -1351,6 +1374,11 @@ def delete_user(user_id):
         name = user["full_name"] if user else "User"
         if not user:
             flash("User not found.", "error")
+        elif db.user_has_locked_records(user_id):
+            flash(f"{name} has time records in a locked pay period, and deleting the account would erase them. "
+                  "Deactivate the account instead (their history is kept).", "error")
+            audit("payroll.blocked", f"Blocked: tried to delete {name}'s account — it has time records in the locked pay period",
+                  type="user", id=user_id, label=name)
         elif db.delete_user(user_id):
             audit("user.delete", f"Permanently deleted {name}'s account ({user['username']}, {user['role']})",
                   type="user", id=user_id, label=name,
@@ -2080,8 +2108,15 @@ def audit_log():
 @role_required("admin")
 def settings():
     s = db.get_writeup_settings()
+    locked = db.get_locked_through()
+    today = date.today()
+    last_sunday = today - timedelta(days=(today.weekday() + 1) % 7 or 7)   # //end of the last full Mon-Sun week//
     return render_template("settings.html", settings=s, devices=db.get_trusted_devices(),
-                           payroll=db.get_payroll_rules(), ot_rule=db.describe_payroll_rules())
+                           payroll=db.get_payroll_rules(), ot_rule=db.describe_payroll_rules(),
+                           locked_through=locked,
+                           lock_suggestion=(last_sunday if not locked or last_sunday.isoformat() > locked
+                                            else date.fromisoformat(locked)).isoformat(),
+                           lock_max=(today - timedelta(days=1)).isoformat())
 
 
 def _audit_settings(section, before, after, fields):
@@ -2120,6 +2155,29 @@ def save_settings():
             _audit_settings("payroll & overtime", before_pay, db.get_payroll_rules(),
                             ("weekly_ot_hours", "daily_ot_hours", "ot_multiplier"))
             flash("Payroll & overtime settings saved.", "success")
+        elif section == "payroll_lock":
+            old = db.get_locked_through()
+            unlock = request.form.get("action") == "unlock"
+            wanted = None if unlock else request.form.get("locked_through", "").strip()
+            if not unlock and not wanted:
+                flash("Pick the last day to lock.", "error")
+                return redirect(url_for("settings"))
+            ok, msg = db.set_locked_through(wanted)
+            if not ok:
+                flash(msg, "error")
+            else:
+                new = db.get_locked_through()
+                if new != old:
+                    if new is None:
+                        audit("payroll.unlock", f"Unlocked payroll (was locked through {old})",
+                              type="settings", label="payroll lock", details={"changes": {"locked_through": [old, ""]}})
+                    elif old is None or new > old:
+                        audit("payroll.lock", f"Locked payroll through {new}" + (f" (was {old})" if old else ""),
+                              type="settings", label="payroll lock", details={"changes": {"locked_through": [old or "", new]}})
+                    else:
+                        audit("payroll.unlock", f"Moved the payroll lock back from {old} to {new}: records after {new} can be edited again",
+                              type="settings", label="payroll lock", details={"changes": {"locked_through": [old, new]}})
+                flash("Payroll unlocked." if new is None else f"Payroll locked through {new}.", "success")
     except (ValueError, KeyError):
         flash("Invalid value — settings not saved.", "error")
     return redirect(url_for("settings"))
