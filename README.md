@@ -54,7 +54,7 @@ Open `http://localhost:5050` on the computer running BarBoard. The first time, y
 ## Accessing from Other Devices
 
 1. Find the host machine's local IP — Windows: `ipconfig`, Mac/Linux: `ip addr`
-2. On any device on the same WiFi open `http://<that-ip>:5050`
+2. On any device on the same WiFi open `http://<that-ip>:5050` (use your own number if you changed `PORT`)
 3. No app install needed, works in any browser
 
 ---
@@ -76,8 +76,6 @@ Everything is stored in a single SQLite file — `barboard.db`, created automati
 BarBoard prints the database it is using when it starts (console banner, and `barboard.log`). If an installed `BarBoard.exe` finds another `barboard.db` next to itself, it says so and keeps using the `%APPDATA%` one. It never merges or moves databases by itself — to keep the other one, copy it over the one in use while BarBoard is stopped.
 
 > `BARBOARD_DATA` is no longer used. If an old installer left it on your PC, the new installer removes it once; to remove it by hand: `[Environment]::SetEnvironmentVariable("BARBOARD_DATA", $null, "User")`.
-
-The database in use is shown in the console banner, in `barboard.log`.
 
 **Backup** — copy `barboard.db` anywhere safe.
 **Restore** — replace the file and restart.
@@ -101,7 +99,7 @@ There is no email reset, so recovery is a command you run in a terminal on the c
 2. A one-use page opens in your browser showing that username (not editable) with *New password* and *Confirm new password*.
 3. After you submit, the page closes and the command exits. It also lifts a failed-login lockout and re-activates the account if it was suspended. Your data is not touched.
 
-The page is served on `127.0.0.1` only, on a random port behind a secret one-time link, so other computers on the network cannot reach it. It expires after 10 minutes. It is exposed to the network **only** if you ask for it in the command: `--reset-password --host 0.0.0.0` (it prints a warning and the link). Other options: `--port N`, `--no-browser` (just print the link). It uses the same database as that launch mode and prints the path first.
+The page is served on `127.0.0.1` only, on a random port behind a secret one-time link, so other computers on the network cannot reach it. It expires after 10 minutes. It is exposed to the network **only** if you ask for it in the command: `--reset-password --host 0.0.0.0` (it prints a warning and the link). It uses the same database as that launch mode and prints the path first. All options are listed under [Command-line options](#command-line-options).
 
 ## Building from Source
 
@@ -130,16 +128,51 @@ cp dist/BarBoard /mnt/c/Users/YourName/Desktop/
 
 ---
 
+## Command-line options
+
+**Starting BarBoard takes no options.** Run `python app.py`, `BarBoard.exe` or `./BarBoard` as is. The server's port is set with the `PORT` environment variable (see below), not a flag; any other flag you add is ignored. The packaged build (`BarBoard.exe` / `BarBoard`) always opens your browser on start; `python app.py` does not. To run without a browser window, just close it. The server keeps running in the console window until you press `Ctrl+C`.
+
+Changing the port for one run:
+
+| Shell | Command |
+|---|---|
+| Linux / macOS | `PORT=8080 python app.py` |
+| Windows PowerShell | `$env:PORT = 8080; .\BarBoard.exe` |
+| Windows cmd | `set PORT=8080 && BarBoard.exe` |
+
+For the installed app, set `PORT` once as a Windows user environment variable (Start menu: *Edit environment variables for your account*), then restart BarBoard.
+
+### `--reset-password`
+
+Recovery tool for a forgotten admin password: see [Forgot the owner password?](#forgot-the-owner-password) for the steps. It runs **instead of** starting the server and accepts these options:
+
+| Option | Default | What it does |
+|---|---|---|
+| `--host ADDRESS` | `127.0.0.1` | Address the one-use reset page listens on. Only this computer can open it by default. `--host 0.0.0.0` makes it reachable from other computers on the network (it prints a warning); anyone with the link can then set the password, once, within 10 minutes. |
+| `--port N` | a random free port | Port for the reset page (`0`-`65535`). Use it if the random port is blocked by a firewall, or if you expose the page with `--host`. |
+| `--no-browser` | off (browser opens) | Do not open a browser. The command only prints the link, which you open yourself: useful over SSH, on a headless machine, or when you want a different browser. |
+
+Examples:
+
+```
+python app.py --reset-password --no-browser
+python app.py --reset-password --host 0.0.0.0 --port 5051
+BarBoard.exe --reset-password --no-browser
+```
+
+Exit code: `0` password changed, `1` cancelled, timed out, wrong username or no database found, `2` an option was not understood (the usage line is printed). The password is never printed.
+
+---
+
 ## Environment Variables
 
 | Variable | Default | |
 |---|---|---|
-| `BARBOARD_DB` | `barboard.db` next to the script | Override DB path |
 | `SECRET_KEY` | Auto-generated `.secret_key` file | Set to keep sessions across restarts |
-| `PORT` | `5050` | Listening port (invalid values fall back to `5050`) |
+| `PORT` | `5050` | Port the server listens on, for `python app.py` and the packaged build (an invalid value falls back to `5050`) |
 | `FORCE_HTTPS` | `0` | Set `1` when behind an HTTPS proxy |
 | `ALLOW_REMOTE_SETUP` | `0` | Set `1` to allow first-time owner setup from another computer (default: localhost only) |
-| `BARBOARD_DB` | — | Exact path of the database file (key and log go in the same folder) |
+| `BARBOARD_DB` | see [Data & Backups](#data--backups) | Exact path of the database file (the key and log go in the same folder) |
 
 ---
 
