@@ -181,14 +181,6 @@ db.init_db()
 
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
-# //Custom Jinja2 filters//
-@app.template_filter("weekday")
-def weekday_filter(date_str):
-    """Return the day-of-week index (0=Mon) for an ISO date string."""
-    try:
-        return date.fromisoformat(date_str).weekday()
-    except Exception:
-        return 0
 CERT_OPTIONS  = ["Bartender", "Barback", "Server", "Manager on Duty", "Security", "Busser", "Host"]
 ROLE_LABELS   = ["Bartender", "Barback", "Server", "Manager on Duty", "Security", "Busser", "Host", "Opener", "Closer"]
 MANAGER_ROLES = ("admin", "manager")   # roles with scheduling/management access
@@ -484,7 +476,6 @@ def dashboard():
 
     return render_template(
         "dashboard.html",
-        week_start=week_start,
         shifts=shifts,
         open_record=open_record,
         my_shifts=my_shifts,
@@ -749,8 +740,6 @@ def schedule():
         coverage_issues=coverage_issues,
         overtime_flags=overtime_flags,
         avail_map=avail_map,
-        day_names=DAY_NAMES,
-        role_labels=ROLE_LABELS,
         shift_attendance=shift_attendance,
         worked_shift_ids=worked_shift_ids,
         today=today_str,
@@ -2101,7 +2090,7 @@ def audit_log():
         entries.append(e)
     filters = {"category": category, "actor": actor_id or "", "q": q, "from": date_from, "to": date_to}
     return render_template(
-        "audit_log.html", entries=entries, total=total, page=page, per_page=per_page,
+        "audit_log.html", entries=entries, total=total, page=page,
         pages=max(1, (total + per_page - 1) // per_page), filters=filters,
         categories=db.AUDIT_CATEGORIES, category_names=dict(db.AUDIT_CATEGORIES),
         actors=db.get_audit_actors(),
