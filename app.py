@@ -1604,10 +1604,10 @@ def timeclock_csv():
     for r in records:
         hours = db.calc_hours(r) if r["clock_out"] else ""
         writer.writerow([
-            r["id"], r["full_name"], r["username"],
+            r["id"], _csv_safe(r["full_name"]), _csv_safe(r["username"]),
             r["clock_in"], r["clock_out"] or "",
             r["break_mins"], f"{hours:.2f}" if hours != "" else "",
-            r["notes"] or "",
+            _csv_safe(r["notes"]),   # // staff type this at clock-out: must never run as a formula //
         ])
 
     output.seek(0)
@@ -1643,7 +1643,7 @@ def payroll_csv():
         reg = row.get("regular_hours", max(0.0, row["total_hours"] - row.get("overtime_hours", 0.0)))
         rate = row.get("hourly_rate", 0.0)
         writer.writerow([
-            row["full_name"], row["username"],
+            _csv_safe(row["full_name"]), _csv_safe(row["username"]),
             f"{rate:.2f}" if rate else "",
             f"{reg:.2f}",
             f"{row['overtime_hours']:.2f}",
