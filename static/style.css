@@ -43,6 +43,10 @@
   --bg-4:      #342b1f;
   --panel:     #241e17;
   --panel-2:   #2c2419;
+  /* // aliases used by notifications, month view, shift pills and the audit details box; they follow --panel / --bg-3 in both themes // */
+  --surface:       var(--panel);
+  --surface-hover: var(--panel-2);
+  --bg-input:      var(--bg-3);
   --border:    #3d3228;
   --border-2:  #4a3d2f;
 
