@@ -69,6 +69,7 @@ python tests/test_openshifts.py    # one file, on its own
 - Every test file uses its own temporary database, so your real data is never touched.
 - Each file prints `PASS`/`FAIL` per check and ends with `N/N passed`; the runner exits non-zero if anything fails.
 - GitHub Actions runs the same command on every push and pull request (`.github/workflows/tests.yml`). A red cross on a commit means a test failed: open the run and read the failing file's output.
+- The same workflow also builds the real executable on Linux and Windows (using `build_linux.sh` / `build_exe.bat`) and starts it with `tests/smoke_binary.py`: first-run setup, main pages, `--reset-password`. On Windows it also compiles the NSIS installer. To try it locally after a build: `python tests/smoke_binary.py dist/BarBoard` (or `dist\\BarBoard.exe`).
 - When you fix a bug, add a check that fails without the fix. Test files copy the `ck(label, condition)` helper at the top of `tests/test_openshifts.py`.
 - Two tests (`test_drafts`, `test_leave_free`) also try an old-schema database at `/tmp/old.db` if one exists, to check migrations; they skip that part otherwise.
 

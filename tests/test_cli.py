@@ -1,6 +1,8 @@
 # // Run from anywhere: python tests/<this file>  (project root is found automatically) //
 import os as _os, sys as _sys
 _sys.argv[1:2] = _sys.argv[1:2] or [_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))]
+# // Windows needs SYSTEMROOT (and friends) in a stripped child env, or sockets fail with WinError 10106 //
+SYS={k:_os.environ[k] for k in ('SYSTEMROOT','WINDIR','TEMP','TMP') if k in _os.environ}
 import sys,os,tempfile,subprocess,sqlite3,re,time,socket,threading,urllib.request,urllib.parse,urllib.error
 root=sys.argv[1]; os.chdir(root); sys.path.insert(0,root)
 import database as D
@@ -17,7 +19,7 @@ def pwok(db,u,pw):
     row=sqlite3.connect(db).execute("select password from users where username=?",(u,)).fetchone(); return D.check_password(pw,row[0])
 def start(db,stdin_lines,args=(),entry='app.py'):
     p=subprocess.Popen([sys.executable,'-u',entry,'--reset-password','--no-browser',*args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
-        env={'PATH':os.environ['PATH'],'HOME':os.path.dirname(db),'BARBOARD_DB':db},cwd=root)
+        env={**SYS,'PATH':os.environ['PATH'],'HOME':os.path.dirname(db),'BARBOARD_DB':db},cwd=root)
     p.stdin.write(stdin_lines); p.stdin.flush()
     out=[];url=None;t0=time.time()
     while time.time()-t0<15:
@@ -130,15 +132,20 @@ p,url,out=start(db,'owner\n',args=('--bogus',)); rc,o=finish(p); ck('unknown opt
 # 6 cancel (Ctrl+C) changes nothing
 import signal
 db=mkdb([('owner','admin',1)])
-p,url,out=start(db,'owner\n'); p.send_signal(signal.SIGINT); rc,o=finish(p)
-ck('Ctrl+C: exit 1, nothing changed',rc==1 and 'Nothing was changed' in o and pwok(db,'owner','oldpass1'),(rc,o))
+# // Windows can't send SIGINT to a child (send_signal only does CTRL_C_EVENT to a console group): skipped there //
+CTRLC=sys.platform!='win32'
+if not CTRLC: print('SKIP  Ctrl+C checks (not testable on Windows)')
+if CTRLC:
+    p,url,out=start(db,'owner\n'); p.send_signal(signal.SIGINT); rc,o=finish(p)
+    ck('Ctrl+C: exit 1, nothing changed',rc==1 and 'Nothing was changed' in o and pwok(db,'owner','oldpass1'),(rc,o))
 
 # 6b Ctrl+C at the username prompt
 db=mkdb([('owner','admin',1)])
-pp=subprocess.Popen([sys.executable,'-u','app.py','--reset-password','--no-browser'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env={'PATH':os.environ['PATH'],'HOME':os.path.dirname(db),'BARBOARD_DB':db},cwd=root)
-time.sleep(1.5); pp.send_signal(signal.SIGINT); rc,o=finish(pp)
-ck('Ctrl+C at username prompt: clean exit, no traceback',rc==1 and 'Traceback' not in o and 'Cancelled' in o,(rc,o))
-pp=subprocess.Popen([sys.executable,'-u','app.py','--reset-password','--no-browser'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env={'PATH':os.environ['PATH'],'HOME':os.path.dirname(db),'BARBOARD_DB':db},cwd=root)
+if CTRLC:
+    pp=subprocess.Popen([sys.executable,'-u','app.py','--reset-password','--no-browser'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env={**SYS,'PATH':os.environ['PATH'],'HOME':os.path.dirname(db),'BARBOARD_DB':db},cwd=root)
+    time.sleep(1.5); pp.send_signal(signal.SIGINT); rc,o=finish(pp)
+    ck('Ctrl+C at username prompt: clean exit, no traceback',rc==1 and 'Traceback' not in o and 'Cancelled' in o,(rc,o))
+pp=subprocess.Popen([sys.executable,'-u','app.py','--reset-password','--no-browser'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env={**SYS,'PATH':os.environ['PATH'],'HOME':os.path.dirname(db),'BARBOARD_DB':db},cwd=root)
 pp.stdin.close(); rc,o=finish(pp); ck('closed stdin: clean exit, no traceback',rc==1 and 'Traceback' not in o,(rc,o))
 # 7 side effects / entry points
 ck('no stray files in project folder',set(os.listdir(root))-files0<={'__pycache__'},set(os.listdir(root))-files0)
@@ -147,6 +154,6 @@ p,url,out=start(db,'owner\n',entry='launcher.py'); ok=url is not None
 if ok:
     tok=url.rsplit('/',1)[1]; post(url,{'token':tok,'password':'newsecret1','confirm_password':'newsecret1'})
 rc,o=finish(p); ck('launcher.py --reset-password works the same',ok and rc==0 and pwok(db,'owner','newsecret1'),(out,o))
-r=subprocess.run([sys.executable,'-c','import app'],capture_output=True,text=True,env={'PATH':os.environ['PATH'],'HOME':tempfile.mkdtemp(),'BARBOARD_DB':mkdb([('owner','admin',1)])},cwd=root)
+r=subprocess.run([sys.executable,'-c','import app'],capture_output=True,text=True,env={**SYS,'PATH':os.environ['PATH'],'HOME':tempfile.mkdtemp(),'BARBOARD_DB':mkdb([('owner','admin',1)])},cwd=root)
 ck('import app still fine',r.returncode==0,r.stderr[-300:])
 print(f"\n{n[0]-len(fails)}/{n[0]} passed"); sys.exit(1 if fails else 0)

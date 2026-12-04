@@ -1,6 +1,8 @@
 # // Run from anywhere: python tests/<this file>  (project root is found automatically) //
 import os as _os, sys as _sys
 _sys.argv[1:2] = _sys.argv[1:2] or [_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))]
+# // Windows needs SYSTEMROOT (and friends) in a stripped child env, or sockets fail with WinError 10106 //
+SYS={k:_os.environ[k] for k in ('SYSTEMROOT','WINDIR','TEMP','TMP') if k in _os.environ}
 import subprocess,sys,os,tempfile,json
 root=sys.argv[1]
 tmp=tempfile.mkdtemp()
@@ -11,7 +13,7 @@ open(os.path.join(exe_installed,'Uninstall.exe'),'w').close()
 appdata=os.path.join(tmp,'AppData','Roaming')
 fails=[];n=[0]
 def run(label,frozen=None,env=None,pre=None,expect_db=None,expect_dir=None,expect_warn=None):
-    e={'PATH':os.environ['PATH'],'HOME':tmp}
+    e={**SYS,'PATH':os.environ['PATH'],'HOME':tmp}
     e.update(env or {})
     code=f"""
 import sys,os,json
@@ -55,7 +57,7 @@ import database as D, app as A
 D.init_db()
 print(sorted(os.listdir({os.path.join(appdata,'BarBoard')!r})))
 """
-r=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,env={'PATH':os.environ['PATH'],'HOME':tmp,'APPDATA':appdata},cwd=tmp)
+r=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,env={**SYS,'PATH':os.environ['PATH'],'HOME':tmp,'APPDATA':appdata},cwd=tmp)
 files=r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-300:]
 n[0]+=1
 ok=all(x in files for x in('barboard.db','.secret_key','barboard.log'))

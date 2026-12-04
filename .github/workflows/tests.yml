@@ -16,9 +16,15 @@ permissions:
   contents: read
 
 jobs:
+  # // Source tests on both platforms: paths, CLI, line endings and file locking differ on Windows. //
   tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
 
     steps:
       - name: Check out repo
@@ -36,3 +42,65 @@ jobs:
 
       - name: Run tests
         run: python tests/run_all.py
+
+  # // Build the real executable with the real build script, then start it and use it. //
+  # // Catches what source tests can't: missing hidden imports, templates/static not packed, crash on launch. //
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            binary: dist/BarBoard
+          - os: windows-latest
+            binary: dist/BarBoard.exe
+    name: build + smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install python3-venv (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-venv
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: chmod +x build_linux.sh && ./build_linux.sh
+
+      # // `< nul` so the script's pause prompt can't hang or fail the step (same as barboard-build.yml) //
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: build_exe.bat < nul
+
+      - name: Smoke-test the built binary
+        run: python tests/smoke_binary.py ${{ matrix.binary }}
+
+      # // Windows only: the installer script must still compile. VERSION is a dummy; nothing is uploaded. //
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        run: choco install nsis -y
+
+      - name: Compile installer (NSIS)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) {
+            foreach ($c in "C:\Program Files (x86)\NSIS\makensis.exe", "C:\Program Files\NSIS\makensis.exe") {
+              if (Test-Path $c) { $makensis = $c; break }
+            }
+          }
+          if (-not $makensis) { Write-Error "makensis not found - NSIS install may have failed."; exit 1 }
+          & $makensis /DVERSION=0.0.0-ci BarBoard_installer.nsi
+          if ($LASTEXITCODE -ne 0) { Write-Error "NSIS compile failed (exit $LASTEXITCODE)."; exit $LASTEXITCODE }
+          if (-not (Test-Path "BarBoard_Setup_0.0.0-ci.exe")) { Write-Error "Installer file was not produced."; exit 1 }
