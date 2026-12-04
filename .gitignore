@@ -6,6 +6,9 @@
 # //Secret key file generated at runtime//
 .secret_key
 
+# // Log//
+*.log 
+
 # //Environment variables//
 .env
 .env.*
